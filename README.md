@@ -1,0 +1,56 @@
+<p align="center"><img src="apps/reach/assets/icon/reach-1024.png" width="112" alt=""></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/reach/assets/brand/wordmark-dark.png">
+    <img src="apps/reach/assets/brand/wordmark-light.png" width="239" alt="Reach">
+  </picture>
+</p>
+
+<p align="center">A Remote Desktop dock for Windows, from Loser Labs.</p>
+
+<p align="center">
+<img src="apps/reach/assets/screenshots/rail.png" height="600" alt="Reach folded to its rail">
+<img src="apps/reach/assets/screenshots/panel.png" height="600" alt="Reach open: pinned desktops and RemoteApps over its dithered comet">
+</p>
+
+> **Alpha.** Reach is part of Univrs, with [Orbit](https://github.com/giftedloser/orbit) and [Moon](https://github.com/giftedloser/moon).
+
+Reach sits on the left or right edge of a display as a slim rail, and opens into a searchable library of desktops and RemoteApps. It shares Orbit's and Moon's interface: the same themes, controls, menus, settings card and dithered backdrop, with a shooting star for its scene and Starlight for its accent.
+
+## Using it
+
+- **The rail** reserves its strip of the screen like the taskbar, so maximized windows, Remote Desktop's included, stop at it. A fullscreen session covers it until it leaves fullscreen. Folded, it takes no keyboard: the open shortcut is the only key it answers to. Unplug its display and it moves to the main one, then back when that display returns.
+- **Open and fold the panel** with one toggle: **Ctrl+Alt+R** from any app, or a click on the star and then on the button in its place. Resting the pointer on the rail opens it too. Type to search, use ↑ ↓ to choose, and press ↵ to connect or to switch to a session that's already open. Esc folds the dock and gives the keyboard back.
+- **Connections** are desktops (an address, an optional RD Gateway) or RemoteApps (the publisher's `.rdp` file). Add them with **+**, import an existing `.rdp` file or drop it on the dock, or type an address and press ↵ to connect without saving. Right-click a connection for Connect, Edit, Pin, Duplicate, Copy address and Delete.
+- **Groups**: right-click a group's name to edit it (its name and the connections in it), move it up or down, add a desktop to it, or fold them all. **+ > New group** makes one. Removing a group keeps its connections, under Other.
+- **Credentials** are sign-ins you save once and tick for any number of connections, one at a time or everything set up for that account. A connection with none asks as Windows does. Passwords are kept in Windows Credential Manager, never in Reach's files. When a connection launches, Reach gives Remote Desktop its sign-in for that host, for this Windows session only (a generic entry, which Credential Guard allows). If you already keep a saved sign-in for that host, it's updated instead. A RemoteApp opens from a copy of its file with that user name, unless the publisher signed the user name.
+- **Moving your library**: **+ > Import**, dropping the file on the dock, or Settings > Library imports a Reach library file or a backup exported from Reach 2 (desktops, RemoteApps, pins, and tabs as groups), and exports yours. Passwords never travel; each credential asks for its password once.
+- **Settings** (the sliders icon) has themes, accent and backdrop; the dock's edge, display, spacing, width and hover; what Remote Desktop is asked for (window size, displays, colour, connection quality, Windows keys, clipboard and devices, sound, unverified servers); the list's spacing and details; fonts; and shortcuts. Quit is under About and in the tray menu.
+
+A running Remote Desktop window shows as **Open**. That means the window is open, not that the session connected: Windows handles the sign-in prompts and certificate checks.
+
+<img src="apps/reach/assets/screenshots/settings.png" width="620" alt="Reach's Remote Desktop settings: display, experience, devices and security">
+
+## Themes
+
+Reach starts in its own theme: the near-black neutral Orbit and Moon use, with a Starlight accent. **Reach Blue** is a deep indigo and **Reach Light** is for daytime. **Follow Windows** switches between Reach and Reach Light with the system.
+
+<p align="center">
+<img src="apps/reach/assets/screenshots/panel-blue.png" height="600" alt="Reach in Reach Blue">
+<img src="apps/reach/assets/screenshots/panel-light.png" height="600" alt="Reach in Reach Light">
+</p>
+
+## Files
+
+Reach keeps `settings.toml` and `library.toml` in `%APPDATA%\Reach`. Themes you import go in its own `themes` folder there. Connection files Reach writes for Remote Desktop go in `%TEMP%\Reach` and are removed when their session ends.
+
+## Build
+
+```sh
+cargo run --locked --release -p reach
+```
+
+Reach runs on Windows 10 and 11. It uses Remote Desktop Connection (`mstsc.exe`), which Windows includes. The icon is drawn by `scripts/make-icon.py`.
+
+`REACH_DEMO=1` starts with a sample library that is never saved, and `REACH_CONFIG_DIR` points Reach at another settings folder.
