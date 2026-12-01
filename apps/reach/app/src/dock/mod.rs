@@ -180,6 +180,9 @@ pub struct Dock {
     selected: usize,
     sessions: Vec<Session>,
     errors: HashMap<String, String>,
+    /// A RemoteApp whose changed file you were warned about at Connect, by
+    /// id, and the file's digest then: Connect again approves that file.
+    unapproved: Option<(String, String)>,
     folded: HashSet<String>,
     notice: Option<String>,
     /// What an import brought in.
@@ -293,6 +296,7 @@ impl Dock {
             selected: 0,
             sessions: Vec::new(),
             errors: HashMap::new(),
+            unapproved: None,
             folded,
             notice: problems.first().cloned(),
             good_news: None,
@@ -676,7 +680,38 @@ impl Dock {
             return;
         }
         let rdp = cx.global::<AppState>().settings.rdp.clone();
-        let result = launch::launch(&c, cx.global::<Library>(), &rdp);
+        let mut result = launch::launch(&c, cx.global::<Library>(), &rdp);
+        let mut c = c;
+        if let Err(launch::Refused::NotApproved(a)) = &result {
+            let asked = (c.id.clone(), a.digest.clone());
+            if self.unapproved.as_ref() != Some(&asked) {
+                // Say where the sign-in would go; hand it over only when
+                // asked again, for this same file.
+                self.errors.insert(c.id.clone(), a.message());
+                self.unapproved = Some(asked);
+                cx.notify();
+                return;
+            }
+            self.unapproved = None;
+            let previous = cx.global::<Library>().clone();
+            let Some(entry) = cx.global_mut::<Library>().get_mut(&c.id) else {
+                self.errors
+                    .insert(c.id.clone(), "Save the connection first.".into());
+                cx.notify();
+                return;
+            };
+            entry.approved_file = Some(a.digest.clone());
+            c = entry.clone();
+            if let Err(e) = cx.global::<Library>().save() {
+                *cx.global_mut::<Library>() = previous;
+                self.errors
+                    .insert(c.id.clone(), format!("Couldn't save library.toml: {e}"));
+                cx.notify();
+                return;
+            }
+            // Read again: it goes only if the file is still the one approved.
+            result = launch::launch(&c, cx.global::<Library>(), &rdp);
+        }
         match result {
             Ok((child, file)) => {
                 Self::shell(cx).send(Cmd::Started(child.id()));
@@ -698,8 +733,14 @@ impl Dock {
                 }
                 self.fold(cx);
             }
-            Err(e) => {
+            Err(launch::Refused::Failed(e)) => {
                 self.errors.insert(c.id.clone(), e);
+                cx.notify();
+            }
+            Err(launch::Refused::NotApproved(a)) => {
+                // It changed again between the two reads: start over.
+                self.errors.insert(c.id.clone(), a.message());
+                self.unapproved = Some((c.id.clone(), a.digest));
                 cx.notify();
             }
         }

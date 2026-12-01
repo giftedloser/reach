@@ -814,7 +814,7 @@ impl Dock {
             .flex_col()
             .child(title("Display", cx))
             .child(note(
-                "What Remote Desktop is asked for when Reach opens a desktop. RemoteApps open their publisher's file as it is.",
+                "What Remote Desktop is asked for when Reach opens a desktop. RemoteApps get the device settings here too, unless one is set to use its file's own.",
                 cx,
             ))
             .child(toggle(

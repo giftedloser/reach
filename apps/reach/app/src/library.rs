@@ -47,6 +47,15 @@ pub struct Connection {
     pub pinned: bool,
     /// Connect to the server's admin session (`mstsc /admin`).
     pub admin: bool,
+    /// A RemoteApp opens with its file's own device and redirection
+    /// settings instead of Reach's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub file_devices: bool,
+    /// A RemoteApp's file as you approved it with its sign-in: the
+    /// `rdpfile::digest` of its text. The sign-in is handed over only while
+    /// the file still matches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_file: Option<String>,
     /// Seconds since the Unix epoch, when Reach last launched it.
     pub last_used: Option<u64>,
 }
@@ -248,6 +257,8 @@ impl Library {
                 c.credential = Some(credential.to_string());
             } else if c.credential.as_deref() == Some(credential) {
                 c.credential = None;
+                // An approval goes with the sign-in it was given for.
+                c.approved_file = None;
             }
         }
     }

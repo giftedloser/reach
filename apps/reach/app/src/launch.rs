@@ -86,73 +86,6 @@ pub fn rdp_text(c: &Connection, username: Option<&str>, d: &RdpDefaults) -> Stri
     lines.join("\r\n") + "\r\n"
 }
 
-/// A publisher's RemoteApp file with `username` as its sign-in. The file's own
-/// user name would otherwise beat the credential's, and some ask for a
-/// password every time. `None` when its signature covers those lines.
-fn app_text(text: &str, username: &str) -> Option<String> {
-    let mine = [
-        ("username", format!("username:s:{username}")),
-        ("domain", "domain:s:".to_string()),
-        (
-            "prompt for credentials",
-            "prompt for credentials:i:0".to_string(),
-        ),
-        (
-            "prompt for credentials on client",
-            "prompt for credentials on client:i:0".to_string(),
-        ),
-    ];
-    let key = |line: &str| {
-        line.split(':')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_lowercase()
-    };
-    let signed: Vec<String> = text
-        .lines()
-        .find(|l| key(l) == "signscope")
-        .and_then(|l| l.splitn(3, ':').nth(2))
-        .map(|v| v.split(',').map(|s| s.trim().to_lowercase()).collect())
-        .unwrap_or_default();
-    let is_signed = text.lines().any(|l| key(l) == "signature");
-    if is_signed && (signed.is_empty() || mine.iter().any(|(k, _)| signed.iter().any(|s| s == k))) {
-        return None;
-    }
-    let mut lines: Vec<&str> = text
-        .lines()
-        .filter(|l| !mine.iter().any(|(k, _)| key(l) == *k))
-        .collect();
-    lines.extend(mine.iter().map(|(_, l)| l.as_str()));
-    Some(lines.join("\r\n") + "\r\n")
-}
-
-/// The hosts a RemoteApp file signs in to.
-fn app_hosts(text: &str) -> Vec<String> {
-    let mut hosts: Vec<String> = Vec::new();
-    for line in text.lines() {
-        let mut parts = line.trim().splitn(3, ':');
-        let (Some(k), Some(_), Some(v)) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
-        if !matches!(
-            k.trim().to_lowercase().as_str(),
-            "full address" | "alternate full address"
-        ) {
-            continue;
-        }
-        let c = Connection {
-            address: v.trim().into(),
-            ..Default::default()
-        };
-        let host = c.host().to_string();
-        if !host.is_empty() && !hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
-            hosts.push(host);
-        }
-    }
-    hosts
-}
-
 /// The credential's user name and saved password, if the connection has one.
 fn sign_in(c: &Connection, lib: &Library) -> Result<Option<(String, String)>, String> {
     let Some(id) = c.credential.as_deref() else {
@@ -206,18 +139,91 @@ fn write_file(c: &Connection, bytes: &[u8]) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Why a connection didn't start.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    Failed(String),
+    /// A RemoteApp's file isn't the one you approved its sign-in for (it
+    /// changed since, or was never approved): nothing was handed over.
+    NotApproved(Approval),
+}
+
+impl From<String> for Refused {
+    fn from(e: String) -> Self {
+        Refused::Failed(e)
+    }
+}
+
+/// A RemoteApp's file as it is now, to approve before its sign-in goes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Approval {
+    /// `rdpfile::digest` of the file's text: what approving it keeps.
+    pub digest: String,
+    /// The hosts the sign-in would go to.
+    pub hosts: Vec<String>,
+    /// What opens carries a publisher's signature.
+    pub signed: bool,
+}
+
+impl Approval {
+    /// What to tell you before the sign-in goes.
+    pub fn message(&self) -> String {
+        let hosts = if self.hosts.is_empty() {
+            "its host".to_string()
+        } else {
+            self.hosts.join(", ")
+        };
+        let why = if self.signed {
+            "Its .rdp file changed since you approved this sign-in for it"
+        } else {
+            "Its .rdp file changed since you approved this sign-in for it, and it isn't signed, so anyone could have written it"
+        };
+        format!("{why}. Connect again to give the sign-in to {hosts}.")
+    }
+}
+
+/// A RemoteApp with a saved sign-in, and its file's `text` as read now:
+/// `Some` when the file isn't the one approved, so the sign-in must wait.
+pub fn needs_approval(c: &Connection, text: &str, d: &RdpDefaults) -> Option<Approval> {
+    if c.kind != Kind::App || c.credential.is_none() {
+        return None;
+    }
+    let digest = crate::rdpfile::digest(text);
+    if c.approved_file.as_deref() == Some(digest.as_str()) {
+        return None;
+    }
+    let devices = (!c.file_devices).then_some(d);
+    Some(Approval {
+        digest,
+        hosts: crate::rdpfile::hosts(text),
+        signed: crate::rdpfile::plan(text, Some("-"), devices).signed,
+    })
+}
+
 /// Start Remote Desktop Connection for `c`. Returns the process and the
 /// connection file Reach wrote, if it wrote one (to remove when it ends).
+/// A RemoteApp's file is read once, here, and its sign-in goes only if
+/// that text is the one you approved.
 pub fn launch(
     c: &Connection,
     lib: &Library,
     d: &RdpDefaults,
-) -> Result<(Child, Option<PathBuf>), String> {
+) -> Result<(Child, Option<PathBuf>), Refused> {
+    let app_text = match (c.kind, &c.rdp_file) {
+        (Kind::App, Some(p)) if p.is_file() => {
+            let text = library::read_rdp(p)?;
+            if let Some(a) = needs_approval(c, &text, d) {
+                return Err(Refused::NotApproved(a));
+            }
+            Some(text)
+        }
+        _ => None,
+    };
     let creds = sign_in(c, lib)?;
     let file = match c.kind {
         Kind::Rdp => {
             if c.address.trim().is_empty() {
-                return Err("No address".into());
+                return Err("No address".to_string().into());
             }
             if let Some((user, pw)) = &creds {
                 crate::vault::hand_to_remote_desktop(c.host(), user, pw)?;
@@ -227,30 +233,38 @@ pub fn launch(
         }
         Kind::App => {
             let Some(p) = c.rdp_file.clone() else {
-                return Err("No .rdp file".into());
+                return Err("No .rdp file".to_string().into());
             };
-            if !p.is_file() {
-                return Err("The .rdp file isn't there".into());
+            let Some(text) = app_text else {
+                return Err("The .rdp file isn't there".to_string().into());
+            };
+            // The publisher's file opens as a copy with Reach's device
+            // settings (unless you chose the file's) and the credential as
+            // its sign-in, or as it is when neither changes anything. The
+            // copy is made from the text just approved; when nothing
+            // changes, Remote Desktop opens the file itself, so it is
+            // copied anyway when a sign-in goes with it.
+            let user = creds.as_ref().map(|(u, _)| u.as_str());
+            let devices = (!c.file_devices).then_some(d);
+            let plan = crate::rdpfile::plan(&text, user, devices);
+            if let Some((user, pw)) = &creds {
+                for host in crate::rdpfile::hosts(&text) {
+                    crate::vault::hand_to_remote_desktop(&host, user, pw)?;
+                }
             }
-            // The publisher's file is opened as it is, or with a credential
-            // as a copy that differs only in who signs in.
-            match &creds {
-                Some((user, pw)) => {
-                    let text = library::read_rdp(&p)?;
-                    for host in app_hosts(&text) {
-                        crate::vault::hand_to_remote_desktop(&host, user, pw)?;
-                    }
-                    match app_text(&text, user) {
-                        Some(t) => {
-                            // UTF-16 with a BOM, as Remote Desktop writes its own.
-                            let bytes: Vec<u8> = std::iter::once(0xfeff)
-                                .chain(t.encode_utf16())
-                                .flat_map(u16::to_le_bytes)
-                                .collect();
-                            write_file(c, &bytes)?
-                        }
-                        None => p,
-                    }
+            let opens = match plan.text {
+                Some(t) => Some(t),
+                None if creds.is_some() => Some(text),
+                None => None,
+            };
+            match opens {
+                Some(t) => {
+                    // UTF-16 with a BOM, as Remote Desktop writes its own.
+                    let bytes: Vec<u8> = std::iter::once(0xfeff)
+                        .chain(t.encode_utf16())
+                        .flat_map(u16::to_le_bytes)
+                        .collect();
+                    write_file(c, &bytes)?
                 }
                 None => p,
             }
@@ -266,7 +280,7 @@ pub fn launch(
         if let Some(f) = &ours {
             let _ = std::fs::remove_file(f);
         }
-        format!("Remote Desktop didn't start: {e}")
+        Refused::Failed(format!("Remote Desktop didn't start: {e}"))
     })?;
     Ok((child, ours))
 }
@@ -367,35 +381,6 @@ mod tests {
         assert!(!t.contains("username"));
     }
 
-    const APP: &str = "full address:s:BROKER.example.local\r\nalternate full address:s:broker.example.local\r\nremoteapplicationmode:i:1\r\nprompt for credentials on client:i:1\r\nusername:s:old@example.local\r\nsignscope:s:Full Address,RemoteApplicationMode\r\nsignature:s:AQAB\r\n";
-
-    #[test]
-    fn a_remoteapp_signs_in_as_its_credential() {
-        let t = app_text(APP, "EXAMPLE\\me").unwrap();
-        assert!(t.contains("username:s:EXAMPLE\\me\r\n"));
-        assert!(!t.contains("old@example.local"));
-        assert!(t.contains("prompt for credentials on client:i:0\r\n"));
-        assert!(!t.contains("prompt for credentials on client:i:1"));
-        // What the publisher signed is untouched.
-        for line in [
-            "full address:s:BROKER.example.local\r\n",
-            "remoteapplicationmode:i:1\r\n",
-            "signature:s:AQAB\r\n",
-        ] {
-            assert!(t.contains(line), "{line}");
-        }
-        assert_eq!(app_hosts(APP), ["BROKER.example.local"]);
-    }
-
-    #[test]
-    fn a_signed_user_name_is_left_alone() {
-        let signed = APP.replace("signscope:s:", "signscope:s:Username,");
-        assert_eq!(app_text(&signed, "EXAMPLE\\me"), None);
-        // A signature with no scope may cover anything.
-        let bare = APP.replace("signscope:s:Full Address,RemoteApplicationMode\r\n", "");
-        assert_eq!(app_text(&bare, "EXAMPLE\\me"), None);
-    }
-
     #[test]
     fn a_missing_credential_is_reported_not_launched() {
         let lib = Library::default();
@@ -405,5 +390,118 @@ mod tests {
             ..Default::default()
         };
         assert!(launch(&c, &lib, &RdpDefaults::default()).is_err());
+    }
+
+    /// A RemoteApp with a saved sign-in, its file in a folder of its own.
+    fn app_with(text: &str, name: &str) -> (Connection, PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("reach-approval-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.rdp");
+        std::fs::write(&path, text).unwrap();
+        let c = Connection {
+            id: "app".into(),
+            kind: Kind::App,
+            rdp_file: Some(path.clone()),
+            credential: Some("cred".into()),
+            ..Default::default()
+        };
+        (c, dir)
+    }
+
+    const PORTAL: &str = "full address:s:apps.example.local
+remoteapplicationmode:i:1
+";
+    const SWAPPED: &str = "full address:s:rdp.attacker.example
+remoteapplicationmode:i:1
+";
+
+    #[test]
+    fn a_sign_in_waits_for_the_file_it_was_approved_for() {
+        let d = RdpDefaults::default();
+        let (mut c, _) = app_with(PORTAL, "unit");
+        // Never approved: asks first, naming where the sign-in would go.
+        let a = needs_approval(&c, PORTAL, &d).unwrap();
+        assert_eq!(a.hosts, ["apps.example.local"]);
+        assert!(!a.signed);
+        assert!(a.message().contains("apps.example.local"));
+        assert!(a.message().contains("isn't signed"));
+        // Approved as it is: nothing to ask.
+        c.approved_file = Some(crate::rdpfile::digest(PORTAL));
+        assert_eq!(needs_approval(&c, PORTAL, &d), None);
+        // Changed since: asks again, about the new hosts.
+        let a = needs_approval(&c, SWAPPED, &d).unwrap();
+        assert_eq!(a.hosts, ["rdp.attacker.example"]);
+        assert_eq!(a.digest, crate::rdpfile::digest(SWAPPED));
+        // A signed file that changed is asked about too.
+        let signed = format!(
+            "{SWAPPED}signscope:s:Full Address
+signature:s:AQAB
+"
+        );
+        let a = needs_approval(&c, &signed, &d).unwrap();
+        assert!(a.signed && !a.message().contains("isn't signed"));
+        // Nothing is handed over without a sign-in, or for a desktop.
+        let no_cred = Connection {
+            credential: None,
+            ..c.clone()
+        };
+        assert_eq!(needs_approval(&no_cred, SWAPPED, &d), None);
+        let desktop = Connection {
+            kind: Kind::Rdp,
+            ..c
+        };
+        assert_eq!(needs_approval(&desktop, SWAPPED, &d), None);
+    }
+
+    #[test]
+    fn launch_rereads_the_file_and_holds_the_sign_in_when_it_changed() {
+        let d = RdpDefaults::default();
+        // No credential in the library: if launch reached the sign-in it
+        // would fail with "credential was deleted", so NotApproved shows
+        // it stopped before any credential was read or handed over.
+        let lib = Library::default();
+        let (mut c, dir) = app_with(PORTAL, "launch");
+        c.approved_file = Some(crate::rdpfile::digest(PORTAL));
+        assert_eq!(
+            launch(&c, &lib, &d).unwrap_err(),
+            Refused::Failed("Its credential was deleted".into())
+        );
+        // The file is replaced after it was approved.
+        std::fs::write(dir.join("app.rdp"), SWAPPED).unwrap();
+        match launch(&c, &lib, &d).unwrap_err() {
+            Refused::NotApproved(a) => {
+                assert_eq!(a.hosts, ["rdp.attacker.example"]);
+                assert_eq!(a.digest, crate::rdpfile::digest(SWAPPED));
+                // Approving that file lets launch past the check again.
+                c.approved_file = Some(a.digest);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            launch(&c, &lib, &d).unwrap_err(),
+            Refused::Failed("Its credential was deleted".into())
+        );
+        // Never approved at all (a library from before approvals).
+        c.approved_file = None;
+        assert!(matches!(
+            launch(&c, &lib, &d).unwrap_err(),
+            Refused::NotApproved(_)
+        ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unassigning_a_credential_drops_its_approval() {
+        let (mut c, dir) = app_with(PORTAL, "assign");
+        c.approved_file = Some("x".into());
+        let mut lib = Library {
+            connections: vec![c],
+            ..Default::default()
+        };
+        lib.assign("cred", &Default::default());
+        assert_eq!(lib.connections[0].credential, None);
+        assert_eq!(lib.connections[0].approved_file, None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

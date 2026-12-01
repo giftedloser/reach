@@ -19,6 +19,9 @@
 #ifndef SourceExe
   #define SourceExe "..\..\..\target\dist\reach.exe"
 #endif
+#ifndef Notices
+  #error Third-party notices missing: build the installer with scripts\package.ps1, which generates them.
+#endif
 #define AppName "Reach"
 #define AppExe "Reach.exe"
 
@@ -28,7 +31,7 @@ AppId={{B3C7E2A1-5D4F-4A86-9E13-7F2C0B8D6A54}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=LoserLabs LLC
+AppPublisher=Marshall Jarvis (giftedloser)
 AppPublisherURL=https://github.com/giftedloser/reach
 AppSupportURL=https://github.com/giftedloser/reach/issues
 VersionInfoVersion={#AppVersion}
@@ -71,6 +74,8 @@ Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "{cm:Gro
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+Source: "{#Notices}"; DestDir: "{app}"; DestName: "THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
+Source: "..\..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "dev.loserlabs.Reach"

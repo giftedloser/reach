@@ -9,6 +9,8 @@ use crate::{
     actions::*,
     launch,
     library::{self, Connection, Credential, Kind, Library},
+    rdpfile,
+    settings::RdpDefaults,
     state::AppState,
     vault,
 };
@@ -16,7 +18,10 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, ClickEvent, Context, Entity, PathPromptOptions,
     SharedString, Window,
 };
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 use univrs_ui::{
     self as ui,
     dialog::{chip, chip_icon, code_block, head, CodeLine},
@@ -42,6 +47,10 @@ pub struct ConnForm {
     rdp_file: Entity<TextInput>,
     /// Settings an imported file had that Reach doesn't keep.
     skipped: Vec<String>,
+    /// The RemoteApp file as last read, to show what it asks for.
+    file_text: Option<(PathBuf, Result<String, String>)>,
+    /// The unsigned file and sign-in you were warned about and saved anyway.
+    confirmed_unsigned: Option<String>,
     error: Option<String>,
     confirm_delete: bool,
 }
@@ -57,6 +66,8 @@ pub struct CredForm {
     /// The connections that sign in with it, by id.
     uses: HashSet<String>,
     choices: Vec<Choice>,
+    /// The unsigned RemoteApps you were warned about and saved anyway.
+    confirmed_unsigned: Option<Vec<String>>,
     error: Option<String>,
     confirm_delete: bool,
 }
@@ -103,6 +114,18 @@ fn text(e: &Entity<TextInput>, cx: &App) -> String {
 
 fn opt(s: String) -> Option<String> {
     (!s.is_empty()).then_some(s)
+}
+
+/// The hosts a RemoteApp would give its sign-in to when what Remote Desktop
+/// opens carries no publisher's signature: none signed it, or Reach's device
+/// settings replaced lines the signature covered. `None` for a signed one.
+fn unsigned_text(text: &str, file_devices: bool, d: &RdpDefaults) -> Option<Vec<String>> {
+    let plan = rdpfile::plan(text, Some("-"), (!file_devices).then_some(d));
+    (!plan.signed).then(|| rdpfile::hosts(text))
+}
+
+fn read_app_file(path: &Path) -> Result<String, String> {
+    library::read_rdp(path)
 }
 
 /// Every connection, desktops first, by name.
@@ -222,6 +245,8 @@ impl Dock {
             rdp_file: input(cx, r"C:\RemoteApps\app.rdp", &file, true),
             draft: c,
             skipped,
+            file_text: None,
+            confirmed_unsigned: None,
             error: None,
             confirm_delete: false,
         };
@@ -301,6 +326,7 @@ impl Dock {
             password,
             saved,
             forget: false,
+            confirmed_unsigned: None,
             error: None,
             confirm_delete: false,
         };
@@ -494,7 +520,7 @@ impl Dock {
         match &mut self.sheet {
             Some(Sheet::Connection(f)) => {
                 f.error = None;
-                let c = Self::draft_connection(f, cx);
+                let mut c = Self::draft_connection(f, cx);
                 let problem = match c.kind {
                     Kind::Rdp if c.address.is_empty() => Some("Add an address."),
                     Kind::App if c.rdp_file.is_none() => Some("Choose the RemoteApp's .rdp file."),
@@ -504,6 +530,37 @@ impl Dock {
                     f.error = Some(p.into());
                     cx.notify();
                     return;
+                }
+                // A saved sign-in for a file nobody signed: say where it goes
+                // and save only when asked again.
+                // What you approve is the file as read now: launch hands the
+                // sign-in over only while it still reads the same.
+                c.approved_file = None;
+                if c.credential.is_some() && c.kind == Kind::App {
+                    let rdp = &cx.global::<AppState>().settings.rdp;
+                    let text = match c.rdp_file.as_deref().map(read_app_file) {
+                        Some(Ok(t)) => t,
+                        Some(Err(e)) => {
+                            f.error = Some(e);
+                            cx.notify();
+                            return;
+                        }
+                        None => String::new(),
+                    };
+                    let digest = rdpfile::digest(&text);
+                    if let Some(hosts) = unsigned_text(&text, c.file_devices, rdp) {
+                        let key = format!("{:?}|{}|{digest}", c.credential, hosts.join(","));
+                        if f.confirmed_unsigned.as_deref() != Some(key.as_str()) {
+                            f.confirmed_unsigned = Some(key);
+                            f.error = Some(format!(
+                                "This file isn't signed, so anyone could have written it. Save again to give this sign-in to {}.",
+                                if hosts.is_empty() { "its host".to_string() } else { hosts.join(", ") }
+                            ));
+                            cx.notify();
+                            return;
+                        }
+                    }
+                    c.approved_file = Some(digest);
                 }
                 let previous = cx.global::<Library>().clone();
                 cx.global_mut::<Library>().upsert(c.clone());
@@ -538,6 +595,49 @@ impl Dock {
                     cx.notify();
                     return;
                 }
+                // Newly ticked RemoteApps: their files as read now are what
+                // you approve. For files nobody signed, warn, and save only
+                // when asked again for the same files.
+                let mut approvals: Vec<(String, String)> = Vec::new();
+                {
+                    let lib = cx.global::<Library>();
+                    let rdp = &cx.global::<AppState>().settings.rdp;
+                    let before: HashSet<String> =
+                        lib.users_of(&f.id).iter().map(|u| u.id.clone()).collect();
+                    let mut risky: Vec<String> = Vec::new();
+                    let mut key: Vec<String> = Vec::new();
+                    for c in f
+                        .uses
+                        .iter()
+                        .filter(|id| !before.contains(*id))
+                        .filter_map(|id| lib.get(id))
+                        .filter(|c| c.kind == Kind::App)
+                    {
+                        let Some(text) = c.rdp_file.as_deref().and_then(|p| read_app_file(p).ok())
+                        else {
+                            continue;
+                        };
+                        let digest = rdpfile::digest(&text);
+                        if unsigned_text(&text, c.file_devices, rdp).is_some() {
+                            risky.push(c.name.clone());
+                            key.push(format!("{}|{digest}", c.id));
+                        }
+                        approvals.push((c.id.clone(), digest));
+                    }
+                    risky.sort();
+                    key.sort();
+                    if !risky.is_empty() && f.confirmed_unsigned.as_ref() != Some(&key) {
+                        f.error = Some(format!(
+                            "{} {} a file nobody signed, so anyone could have written it. Save again to give this sign-in to {}.",
+                            risky.join(", "),
+                            if risky.len() == 1 { "opens" } else { "each open" },
+                            if risky.len() == 1 { "it" } else { "them" }
+                        ));
+                        f.confirmed_unsigned = Some(key);
+                        cx.notify();
+                        return;
+                    }
+                }
                 let forget = f.forget && password.is_empty();
                 // The password first: a library that names a credential
                 // with no password is worse than an unused password.
@@ -553,6 +653,11 @@ impl Dock {
                 let lib = cx.global_mut::<Library>();
                 lib.upsert_credential(cred.clone());
                 lib.assign(&cred.id, &uses);
+                for (id, digest) in approvals {
+                    if let Some(c) = lib.get_mut(&id) {
+                        c.approved_file = Some(digest);
+                    }
+                }
                 if let Err(e) = self.save_library(cx) {
                     *cx.global_mut::<Library>() = previous;
                     if let Some(Sheet::Credential(f)) = &mut self.sheet {
@@ -852,6 +957,18 @@ impl Dock {
 
     fn render_conn(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = ui::palette(cx);
+        // Read the RemoteApp file again only when its path changes.
+        if let Some(Sheet::Connection(f)) = &mut self.sheet {
+            let path = opt(text(&f.rdp_file, cx)).map(PathBuf::from);
+            let cached = f.file_text.as_ref().map(|(p, _)| p);
+            if f.draft.kind == Kind::App && path.as_ref() != cached {
+                f.file_text = path.map(|p| {
+                    let t = read_app_file(&p);
+                    (p, t)
+                });
+            }
+        }
+        let rdp = cx.global::<AppState>().settings.rdp.clone();
         let Some(Sheet::Connection(f)) = &self.sheet else {
             return div().into_any_element();
         };
@@ -938,6 +1055,9 @@ impl Dock {
                             ),
                         ),
                 );
+                if let Some((_, Ok(t))) = &f.file_text {
+                    details = details.child(self.app_file_block(t, &draft, &rdp, cx));
+                }
             }
         }
 
@@ -979,6 +1099,28 @@ impl Dock {
             }
             None => "Windows prompts when it connects.".into(),
         };
+        // A sign-in for a file nobody signed goes wherever the file says.
+        let unsigned_warning = match (&f.file_text, kind, chosen.is_some()) {
+            (Some((_, Ok(t))), Kind::App, true) => unsigned_text(t, draft.file_devices, &rdp),
+            _ => None,
+        }
+        .map(|hosts| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .text_size(px(11.5))
+                .text_color(p.warn)
+                .child(div().pt(px(2.)).child(ui::icon(Icon::Warning, 12., p.warn)))
+                .child(div().flex_1().child(format!(
+                    "This file isn't signed, so anyone could have written it. Reach will give this sign-in to {}.",
+                    if hosts.is_empty() {
+                        "its host".to_string()
+                    } else {
+                        hosts.join(", ")
+                    }
+                )))
+        });
         let sign_in = div()
             .flex()
             .flex_col()
@@ -996,6 +1138,7 @@ impl Dock {
                     .text_color(p.fg_dim)
                     .child(sign_in_hint),
             )
+            .children(unsigned_warning)
             .when(kind == Kind::Rdp && chosen.is_none(), |d| {
                 d.child(ui::field(
                     "User name",
@@ -1172,6 +1315,112 @@ impl Dock {
                     ],
                 cx,
             ))
+            .into_any_element()
+    }
+
+    /// What a RemoteApp file asks for (hosts, gateway, signature, what it
+    /// shares from this computer), and whether its device settings or
+    /// Reach's apply.
+    fn app_file_block(
+        &self,
+        text: &str,
+        draft: &Connection,
+        rdp: &RdpDefaults,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = ui::palette(cx);
+        let s = rdpfile::summarize(text);
+        let opens = rdpfile::plan(text, None, (!draft.file_devices).then_some(rdp));
+        let row = |label: &'static str, value: String, tone: gpui::Hsla| {
+            div()
+                .flex()
+                .gap(px(8.))
+                .text_size(px(11.5))
+                .child(
+                    div()
+                        .w(px(78.))
+                        .flex_none()
+                        .text_color(p.fg_dim)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().text_color(tone).child(value))
+        };
+        let hosts = if s.hosts.is_empty() {
+            "No host".to_string()
+        } else {
+            s.hosts.join(", ")
+        };
+        let shares = if s.asks.is_empty() {
+            "Nothing".to_string()
+        } else {
+            s.asks.join(", ")
+        };
+        let signature = if s.signed {
+            "Signed by its publisher (Remote Desktop checks it)"
+        } else {
+            "Not signed"
+        };
+        let on = draft.file_devices;
+        let toggle = self.toggle_row(
+            "file-devices",
+            "Use this file's device settings",
+            if on {
+                "Shares what the file asks for above."
+            } else {
+                "Off: Reach's device settings from Settings apply instead."
+            },
+            on,
+            cx,
+            |this, _, _| {
+                if let Some(Sheet::Connection(f)) = &mut this.sheet {
+                    f.draft.file_devices = !f.draft.file_devices;
+                }
+            },
+        );
+        let resigned = (s.signed && !opens.signed).then(|| {
+            div()
+                .text_size(px(11.))
+                .text_color(p.fg_dim)
+                .child("Reach changes device lines the signature covers, so Remote Desktop will treat the file as unsigned.")
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .p(px(10.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(p.line)
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.fg_muted)
+                            .child("This file asks for"),
+                    )
+                    .child(row("Connects to", hosts, p.fg))
+                    .child(row(
+                        "Gateway",
+                        s.gateway.clone().unwrap_or_else(|| "None".into()),
+                        p.fg,
+                    ))
+                    .child(row(
+                        "Signature",
+                        signature.into(),
+                        if s.signed { p.fg } else { p.warn },
+                    ))
+                    .child(row(
+                        "Shares",
+                        shares,
+                        if s.asks.is_empty() { p.fg } else { p.warn },
+                    )),
+            )
+            .child(toggle)
+            .children(resigned)
             .into_any_element()
     }
 

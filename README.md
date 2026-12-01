@@ -1,3 +1,5 @@
+<p align="center"><b>Status: Alpha, actively developed</b></p>
+
 <p align="center"><img src="apps/reach/assets/icon/reach-1024.png" width="112" alt=""></p>
 
 <p align="center">
@@ -14,7 +16,7 @@
 <img src="apps/reach/assets/screenshots/panel.png" height="600" alt="Reach open: pinned desktops and RemoteApps over its dithered comet">
 </p>
 
-> **Alpha.** Reach is part of Univrs, with [Orbit](https://github.com/giftedloser/orbit) and [Moon](https://github.com/giftedloser/moon).
+Reach is part of Univrs, with [Orbit](https://github.com/giftedloser/orbit) and [Moon](https://github.com/giftedloser/moon).
 
 Reach sits on the left or right edge of a display as a slim rail, and opens into a searchable library of desktops and RemoteApps. It shares Orbit's and Moon's interface: the same themes, controls, menus, settings card and dithered backdrop, with a shooting star for its scene and Starlight for its accent.
 
@@ -45,6 +47,11 @@ Reach starts in its own theme: the near-black neutral Orbit and Moon use, with a
 
 Reach keeps `settings.toml` and `library.toml` in `%APPDATA%\Reach`. Themes you import go in its own `themes` folder there. Connection files Reach writes for Remote Desktop go in `%TEMP%\Reach` and are removed when their session ends.
 
+## Install
+
+The Windows installer is on the [Releases page](https://github.com/giftedloser/reach/releases),
+or you can build it yourself (below).
+
 ## Build
 
 ```sh
@@ -54,3 +61,29 @@ cargo run --locked --release -p reach
 Reach runs on Windows 10 and 11. It uses Remote Desktop Connection (`mstsc.exe`), which Windows includes. The icon is drawn by `scripts/make-icon.py`.
 
 `REACH_DEMO=1` starts with a sample library that is never saved, and `REACH_CONFIG_DIR` points Reach at another settings folder.
+
+## Security
+
+Reach was audited and hardened in November 2026:
+
+1. Passwords live in Windows Credential Manager, never in Reach's files or exports.
+2. Imported RemoteApp files show their hosts, gateway, signature status and requested redirections before you use them. Reach's own device settings apply unless you choose otherwise.
+3. Reach warns before giving a saved sign-in to an unsigned file, and asks again if the file changes after you approved it.
+
+Dependencies are audited weekly. Report a vulnerability privately through **Security → Report a vulnerability**.
+
+## Roadmap
+
+1. RD Web feed subscriptions: paste your feed URL, pick a saved credential for the feed and gateway, and every published app loads in its folders and stays current
+
+## License
+
+Reach is licensed under the [PolyForm Shield License 1.0.0](LICENSE).
+You can use it, change it and share it for any purpose, at home or at work,
+except to offer a product that competes with Reach or with anything else built on
+it. Anyone you share it with must get the license and its Required Notice line
+along with it. It comes with no warranty.
+
+Geist, Geist Mono and Geist Serif by Vercel ([SIL Open Font License](kit/assets/fonts/OFL.txt)).
+Icons from [Phosphor](https://phosphoricons.com) ([MIT](kit/assets/icons/LICENSE-phosphor)).
+UI framework: [GPUI](https://www.gpui.rs) by Zed Industries.

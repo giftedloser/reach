@@ -18,6 +18,7 @@ mod displays;
 mod dock;
 mod launch;
 mod library;
+mod rdpfile;
 mod settings;
 #[cfg(windows)]
 mod shell;
