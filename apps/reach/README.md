@@ -11,8 +11,8 @@
 <p align="center">Part of <a href="../../README.md">Univrs</a>, with Orbit and Moon.</p>
 
 <p align="center">
-<img src="assets/screenshots/rail.png" height="600" alt="Reach folded to its rail">
-<img src="assets/screenshots/panel.png" height="600" alt="Reach open: pinned desktops and RemoteApps over its dithered comet">
+<img src="assets/screenshots/desktop-rail.png" width="49%" alt="Reach folded to its rail on the right edge of a night desktop">
+<img src="assets/screenshots/desktop.png" width="49%" alt="Reach open on the right edge of a night desktop: pinned desktops and RemoteApps">
 </p>
 
 ## Why Reach
@@ -33,15 +33,15 @@ Reach sits on the left or right edge of a display as a slim rail, and opens into
 
 A running Remote Desktop window shows as **Open**. That means the window is open, not that the session connected: Windows handles the sign-in prompts and certificate checks.
 
-<p align="center"><img src="assets/screenshots/settings.png" width="620" alt="Reach's Remote Desktop settings: display, experience, devices and security"></p>
+<p align="center"><img src="assets/screenshots/desktop-settings.png" alt="Reach's Remote Desktop settings open on the right edge of the desktop: display, experience, devices and security"></p>
 
 ## Themes
 
 Reach starts in its own theme: the near-black neutral Orbit and Moon use, with a Starlight accent. **Reach Blue** is a deep indigo and **Reach Light** is for daytime. **Follow Windows** switches between Reach and Reach Light with the system.
 
 <p align="center">
-<img src="assets/screenshots/panel-blue.png" height="600" alt="Reach in Reach Blue">
-<img src="assets/screenshots/panel-light.png" height="600" alt="Reach in Reach Light">
+<img src="assets/screenshots/desktop-blue.png" width="49%" alt="Reach in Reach Blue">
+<img src="assets/screenshots/desktop-light.png" width="49%" alt="Reach in Reach Light">
 </p>
 
 ## Install
@@ -54,7 +54,7 @@ The Windows installer is on the [Releases page](https://github.com/giftedloser/r
 cargo run --locked --release -p reach
 ```
 
-`REACH_DEMO=1` starts with a sample library that is never saved, and `REACH_CONFIG_DIR` points Reach at another settings folder. The icon is drawn by `scripts/make-icon.py`.
+`REACH_DEMO=1` starts with a sample library that is never saved, and `REACH_CONFIG_DIR` points Reach at another settings folder. The icon is drawn by `scripts/make-icon.py`, and the desktop pictures in this README by `scripts/make-desktop.py` from the screenshots in `assets/screenshots`.
 
 ## Under the hood
 
