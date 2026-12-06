@@ -1,26 +1,21 @@
-<p align="center"><b>Status: Alpha, actively developed</b></p>
+<a href="https://loserlabs.dev/reach"><img src="apps/reach/assets/brand/card.png" width="100%" alt="Reach: a dock for Remote Desktop on Windows. Rust, GPUI." /></a>
 
-<p align="center"><img src="apps/reach/assets/icon/reach-1024.png" width="112" alt=""></p>
+<p align="center"><b>Alpha</b>, in active development · <a href="https://github.com/giftedloser/reach/releases">Download</a> · <a href="https://loserlabs.dev/reach">loserlabs.dev/reach</a> · <a href="LICENSE">PolyForm Shield</a></p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="apps/reach/assets/brand/wordmark-dark.png">
-    <img src="apps/reach/assets/brand/wordmark-light.png" width="239" alt="Reach">
-  </picture>
-</p>
-
-<p align="center">A Remote Desktop dock for Windows, from Loser Labs.</p>
+<p align="center">Part of Univrs, with <a href="https://github.com/giftedloser/orbit">Orbit</a> and <a href="https://github.com/giftedloser/moon">Moon</a>.</p>
 
 <p align="center">
 <img src="apps/reach/assets/screenshots/rail.png" height="600" alt="Reach folded to its rail">
 <img src="apps/reach/assets/screenshots/panel.png" height="600" alt="Reach open: pinned desktops and RemoteApps over its dithered comet">
 </p>
 
-Reach is part of Univrs, with [Orbit](https://github.com/giftedloser/orbit) and [Moon](https://github.com/giftedloser/moon).
+## Why Reach
+
+Microsoft retired its Remote Desktop app and its RD feed support, and the Windows App that replaced it still doesn't support them. So I'm building the client I need.
 
 Reach sits on the left or right edge of a display as a slim rail, and opens into a searchable library of desktops and RemoteApps. It shares Orbit's and Moon's interface: the same themes, controls, menus, settings card and dithered backdrop, with a shooting star for its scene and Starlight for its accent.
 
-## Using it
+## What it does
 
 - **The rail** reserves its strip of the screen like the taskbar, so maximized windows, Remote Desktop's included, stop at it. A fullscreen session covers it until it leaves fullscreen. Folded, it takes no keyboard: the open shortcut is the only key it answers to. Unplug its display and it moves to the main one, then back when that display returns.
 - **Open and fold the panel** with one toggle: **Ctrl+Alt+R** from any app, or a click on the star and then on the button in its place. Resting the pointer on the rail opens it too. Type to search, use ↑ ↓ to choose, and press ↵ to connect or to switch to a session that's already open. Esc folds the dock and gives the keyboard back.
@@ -32,7 +27,7 @@ Reach sits on the left or right edge of a display as a slim rail, and opens into
 
 A running Remote Desktop window shows as **Open**. That means the window is open, not that the session connected: Windows handles the sign-in prompts and certificate checks.
 
-<img src="apps/reach/assets/screenshots/settings.png" width="620" alt="Reach's Remote Desktop settings: display, experience, devices and security">
+<p align="center"><img src="apps/reach/assets/screenshots/settings.png" width="620" alt="Reach's Remote Desktop settings: display, experience, devices and security"></p>
 
 ## Themes
 
@@ -43,24 +38,21 @@ Reach starts in its own theme: the near-black neutral Orbit and Moon use, with a
 <img src="apps/reach/assets/screenshots/panel-light.png" height="600" alt="Reach in Reach Light">
 </p>
 
-## Files
-
-Reach keeps `settings.toml` and `library.toml` in `%APPDATA%\Reach`. Themes you import go in its own `themes` folder there. Connection files Reach writes for Remote Desktop go in `%TEMP%\Reach` and are removed when their session ends.
-
 ## Install
 
-The Windows installer is on the [Releases page](https://github.com/giftedloser/reach/releases),
-or you can build it yourself (below).
+The Windows installer is on the [Releases page](https://github.com/giftedloser/reach/releases). Reach runs on Windows 10 and 11, and uses Remote Desktop Connection (`mstsc.exe`), which Windows includes.
 
-## Build
+## Build from source
 
 ```sh
 cargo run --locked --release -p reach
 ```
 
-Reach runs on Windows 10 and 11. It uses Remote Desktop Connection (`mstsc.exe`), which Windows includes. The icon is drawn by `scripts/make-icon.py`.
+`REACH_DEMO=1` starts with a sample library that is never saved, and `REACH_CONFIG_DIR` points Reach at another settings folder. The icon is drawn by `scripts/make-icon.py`.
 
-`REACH_DEMO=1` starts with a sample library that is never saved, and `REACH_CONFIG_DIR` points Reach at another settings folder.
+## Under the hood
+
+Reach keeps `settings.toml` and `library.toml` in `%APPDATA%\Reach`. Themes you import go in its own `themes` folder there. Connection files Reach writes for Remote Desktop go in `%TEMP%\Reach` and are removed when their session ends.
 
 ## Security
 
