@@ -1,6 +1,12 @@
 <a href="https://loserlabs.dev/reach"><img src="assets/brand/card.png" width="100%" alt="Reach: a dock for Remote Desktop on Windows. Rust, GPUI." /></a>
 
-<p align="center"><b>Alpha</b>, in active development · <a href="https://github.com/giftedloser/reach/releases">Download</a> · <a href="https://loserlabs.dev/reach">loserlabs.dev/reach</a> · <a href="../../LICENSE">PolyForm Shield</a></p>
+<p align="center">
+  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-A9B8FF?style=flat-square&labelColor=0A0B0D">
+  <a href="https://github.com/giftedloser/reach/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/giftedloser/reach?style=flat-square&label=release&color=A9B8FF&labelColor=0A0B0D"></a>
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows-A9B8FF?style=flat-square&labelColor=0A0B0D">
+  <a href="../../LICENSE"><img alt="License: PolyForm Shield" src="https://img.shields.io/badge/license-PolyForm%20Shield-A9B8FF?style=flat-square&labelColor=0A0B0D"></a>
+  <a href="https://loserlabs.dev/reach"><img alt="loserlabs.dev/reach" src="https://img.shields.io/badge/site-loserlabs.dev%2Freach-A9B8FF?style=flat-square&labelColor=0A0B0D"></a>
+</p>
 
 <p align="center">Part of <a href="../../README.md">Univrs</a>, with Orbit and Moon.</p>
 

@@ -2088,7 +2088,8 @@ impl Render for Dock {
                     None => {
                         this.open(Out::Held, None, cx);
                         this.notice = Some(
-                            "Drop an .rdp file, a Reach library or an older Reach 2 backup here.".into(),
+                            "Drop an .rdp file, a Reach library or an older Reach 2 backup here."
+                                .into(),
                         );
                     }
                 }
