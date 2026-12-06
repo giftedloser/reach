@@ -1724,7 +1724,7 @@ impl Dock {
         let (title, body) = match self.tab {
             Tab::Connections => (
                 "No connections yet",
-                "Add a desktop or RemoteApp, or import what you have: an .rdp file, a Reach library or a Reach 2 backup.",
+                "Add a desktop or RemoteApp, or import what you have: an .rdp file, a Reach library or a backup from the older Reach 2 app.",
             ),
             Tab::Credentials => (
                 "No credentials yet",
@@ -2088,7 +2088,7 @@ impl Render for Dock {
                     None => {
                         this.open(Out::Held, None, cx);
                         this.notice = Some(
-                            "Drop an .rdp file, a Reach library or a Reach 2 backup here.".into(),
+                            "Drop an .rdp file, a Reach library or an older Reach 2 backup here.".into(),
                         );
                     }
                 }

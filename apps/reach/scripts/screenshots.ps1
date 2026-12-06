@@ -1,5 +1,5 @@
 # Takes screenshots of the real Reach on Windows, with its made-up demo library:
-#   scripts\demo\reach-screenshots.ps1 <work-dir> [-Exe <path>]
+#   apps\reach\scripts\screenshots.ps1 <work-dir> [-Exe <path>]
 # Writes apps\reach\assets\screenshots\*.png. Needs a build (cargo build --release -p reach).
 # Your own Reach can stay open: a copy with its own config runs beside it.
 param(

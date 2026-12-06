@@ -1034,7 +1034,7 @@ impl Dock {
             ))
             .child(row(
                 "Import",
-                Some("A Reach library file, or a backup exported from Reach 2. Entries already here are updated, not doubled."),
+                Some("A Reach library file, or a backup exported from the older Reach 2 app. Entries already here are updated, not doubled."),
                 ui::button("import-library", "Import…", ButtonKind::Normal, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.import_library(cx))),
                 cx,
