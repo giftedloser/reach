@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1 (2026-12-10)
+
+- Security: updated serde_json for RUSTSEC-2026-0650.
+
 ## 0.4.0 (2026-11-30)
 
 ### Security
