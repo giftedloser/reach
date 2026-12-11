@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 (2026-12-11)
 
 - An icon that's on takes the theme's accent, with no shaded box behind it.
 - A menu button (☰) in the title strip: new connections, the library, the dock's edge and display, themes, settings and help. F10 opens it from the keyboard. Its submenus open over the desktop, and never past the screen's edge.
