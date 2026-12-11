@@ -146,7 +146,7 @@ fn choices(lib: &Library) -> Vec<Choice> {
 
 impl Sheet {
     /// Every text field, in tab order.
-    fn fields(&self, cx: &App) -> Vec<Entity<TextInput>> {
+    pub(super) fn fields(&self, cx: &App) -> Vec<Entity<TextInput>> {
         match self {
             Sheet::Connection(f) => {
                 let mut v = vec![f.name.clone(), f.group.clone()];

@@ -74,7 +74,7 @@ pub struct SettingsPage {
     fonts: Vec<String>,
 }
 
-fn set(cx: &mut App, f: impl FnOnce(&mut Settings)) {
+pub(super) fn set(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     if let Err(e) = AppState::update_settings(cx, f) {
         cx.global_mut::<AppState>().problems.push(e);
     }
@@ -255,7 +255,7 @@ impl Dock {
     }
 
     /// Edge and display take effect at once: the AppBar moves.
-    fn place(
+    pub(super) fn place(
         &mut self,
         edge: Option<Edge>,
         target: Option<crate::displays::Target>,
@@ -583,6 +583,17 @@ impl Dock {
             },
             cx,
         );
+        let hidden = s.hidden_buttons.clone();
+        let button = |elem: &'static str, id: &'static str, label: &str, hint: Option<&str>| {
+            toggle(
+                elem,
+                label,
+                hint,
+                univrs_core::buttons::shown(&hidden, id),
+                move |s| univrs_core::buttons::toggle(&mut s.hidden_buttons, id),
+                cx,
+            )
+        };
         let own_gap = s.pane_gap;
         let gap = cx.global::<AppState>().gap;
         let spacing = div()
@@ -670,6 +681,19 @@ impl Dock {
                 s.show_wordmark,
                 |s| s.show_wordmark = !s.show_wordmark,
                 cx,
+            ))
+            .child(button(
+                "btn-menu",
+                "menu",
+                "Menu button",
+                Some("Everything Reach does. The menu and Settings buttons are never both hidden."),
+            ))
+            .child(button("btn-settings", "settings", "Settings button", None))
+            .child(button(
+                "btn-fold",
+                "fold",
+                "Fold button",
+                Some("Always there while the panel stays out when you click away."),
             ))
             .child(toggle(
                 "rail-pins",
@@ -979,7 +1003,7 @@ impl Dock {
     }
 
     /// Write the library (no passwords) to a file of your choosing.
-    fn export_library(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn export_library(&mut self, cx: &mut Context<Self>) {
         self.prompting = true;
         let dir = dirs::document_dir().unwrap_or_else(std::env::temp_dir);
         let rx = cx.prompt_for_new_path(&dir, Some("reach-library.toml"));
@@ -989,9 +1013,11 @@ impl Dock {
                 this.prompting = false;
                 let Some(path) = picked else { return };
                 let lib = cx.global::<crate::library::Library>();
-                let message = match lib.export_text().and_then(|text| {
+                let saved = lib.export_text().and_then(|text| {
                     univrs_core::paths::write_atomic(&path, &text).map_err(|e| e.to_string())
-                }) {
+                });
+                let ok = saved.is_ok();
+                let message = match saved {
                     Ok(()) => format!(
                         "Exported {} connections and {} credentials to {}.",
                         lib.connections.len(),
@@ -1000,7 +1026,13 @@ impl Dock {
                     ),
                     Err(e) => format!("Couldn't export: {e}"),
                 };
-                this.settings.note = Some(message);
+                // Said where you are: Settings, or the list (from the menu).
+                if this.settings.open {
+                    this.settings.note = Some(message);
+                } else {
+                    this.good_news = ok.then(|| message.clone());
+                    this.notice = (!ok).then_some(message);
+                }
                 cx.notify();
             });
         })
@@ -1295,6 +1327,7 @@ impl Dock {
                 "select_previous" => "Previous connection".to_string(),
                 "new_connection" => "New desktop".to_string(),
                 "open_settings" => "Settings".to_string(),
+                "app_menu" => "Menu".to_string(),
                 other => {
                     let l = other.replace('_', " ");
                     l[..1].to_uppercase() + &l[1..]

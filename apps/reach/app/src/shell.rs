@@ -62,6 +62,8 @@ const TRAY_ID: u32 = 1;
 const MENU_OPEN: usize = 1;
 const MENU_SETTINGS: usize = 2;
 const MENU_QUIT: usize = 3;
+/// The pinned connections' items, from here up.
+const MENU_PINS: usize = 100;
 const HOTKEY_ID: i32 = 1;
 const MONITORINFOF_PRIMARY: u32 = 1;
 /// After displays change, Windows moves and minimizes windows and settles
@@ -95,6 +97,8 @@ pub enum Event {
     Display(String),
     /// The tray menu's Settings: the dock is forward and expanded.
     OpenSettings,
+    /// A pinned connection picked from the tray menu, by id.
+    Connect(String),
     /// The tray menu's Quit.
     Quit,
 }
@@ -116,10 +120,15 @@ pub enum Cmd {
     Activate(u32),
     /// Take the keyboard (the panel is out but another app has it).
     Focus,
+    /// The app menu's window, and how far past the dock it reaches over the
+    /// desktop, in points.
+    Menu(isize, f32),
     /// Move to another edge or display.
     Place(Edge, Target),
     /// Register a different global shortcut (None: no shortcut).
     Hotkey(Option<(u32, u32)>),
+    /// The pinned connections, by id and name, for the tray menu.
+    Pins(Vec<(String, String)>),
     Quit,
 }
 
@@ -190,6 +199,7 @@ struct State {
     events: UnboundedSender<Event>,
     rx: mpsc::Receiver<Cmd>,
     registered: bool,
+    pins: Vec<(String, String)>,
 }
 
 thread_local! {
@@ -267,6 +277,7 @@ fn run(
                 events,
                 rx,
                 registered: false,
+                pins: Vec::new(),
             })
         });
         // Commands sent before the window existed are waiting: pick them up.
@@ -322,9 +333,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 WM_RBUTTONUP | WM_CONTEXTMENU => {
                     // The menu runs its own message loop: show it with the
                     // state free, then act on the choice.
-                    let pick = tray_menu(hwnd);
+                    let mut pins = Vec::new();
+                    with_state(|s| pins = s.pins.clone());
+                    let pick = tray_menu(hwnd, &pins);
                     let cmd = match pick {
                         MENU_OPEN => Some(None),
+                        // The session comes forward, not the dock.
+                        n if n >= MENU_PINS => {
+                            if let Some((id, _)) = pins.into_iter().nth(n - MENU_PINS) {
+                                with_state(|s| {
+                                    let _ = s.events.unbounded_send(Event::Connect(id));
+                                });
+                            }
+                            None
+                        }
                         MENU_SETTINGS => Some(Some(Event::OpenSettings)),
                         MENU_QUIT => {
                             with_state(|s| {
@@ -451,16 +473,34 @@ fn remove_tray(me: HWND) {
     unsafe { Shell_NotifyIconW(NIM_DELETE, &nid) };
 }
 
+/// A name as a Windows menu shows it: "&" would underline the next letter.
+fn menu_text(name: &str) -> String {
+    name.replace('&', "&&")
+}
+
 /// The tray's right-click menu, at the pointer. Returns the item picked.
-fn tray_menu(me: HWND) -> usize {
+fn tray_menu(me: HWND, pins: &[(String, String)]) -> usize {
     unsafe {
         let menu = CreatePopupMenu();
         if menu.is_null() {
             return 0;
         }
-        for (id, label) in [(MENU_OPEN, "Open Reach"), (MENU_SETTINGS, "Settings")] {
-            AppendMenuW(menu, MF_STRING, id, wide(label).as_ptr());
+        AppendMenuW(menu, MF_STRING, MENU_OPEN, wide("Open Reach").as_ptr());
+        let connect = CreatePopupMenu();
+        for (i, (_, name)) in pins.iter().enumerate() {
+            let label = wide(&menu_text(name));
+            AppendMenuW(connect, MF_STRING, MENU_PINS + i, label.as_ptr());
         }
+        // Nothing pinned: greyed, so the place to find it is still known.
+        let state = if pins.is_empty() { MF_GRAYED } else { 0 };
+        AppendMenuW(
+            menu,
+            MF_POPUP | state,
+            connect as usize,
+            wide("Connect").as_ptr(),
+        );
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, MENU_SETTINGS, wide("Settings").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, MENU_QUIT, wide("Quit Reach").as_ptr());
         let mut pt = std::mem::zeroed();
@@ -532,6 +572,24 @@ pub fn displays() -> Vec<Display> {
     monitors().into_iter().map(|(.., d)| d).collect()
 }
 
+/// Whether a window is one of Reach's: the dock, its menu or a file picker.
+fn ours(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    pid == std::process::id()
+}
+
+/// The dock's rectangle with `room` more towards the middle of the display,
+/// and never off it.
+fn with_room(dock: RECT, display: RECT, edge: Edge, room: i32) -> RECT {
+    let mut r = dock;
+    match edge {
+        Edge::Left => r.right = (dock.right + room).min(display.right),
+        Edge::Right => r.left = (dock.left - room).max(display.left),
+    }
+    r
+}
+
 fn scale(v: f32, dpi: u32) -> i32 {
     (v * dpi as f32 / 96.0).round() as i32
 }
@@ -585,6 +643,8 @@ impl State {
                 }
             },
             Cmd::Focus => self.take_focus(),
+            Cmd::Pins(pins) => self.pins = pins,
+            Cmd::Menu(h, beside) => self.show_menu(h as HWND, beside),
             Cmd::Place(edge, target) => {
                 // A new edge is a new AppBar: give the old strip back first.
                 self.unregister();
@@ -802,12 +862,68 @@ impl State {
         }
     }
 
+    /// Show the app menu's window over the dock and the desktop beside it,
+    /// inside the display, and give it the keyboard.
+    fn show_menu(&mut self, menu: HWND, beside: f32) {
+        if self.dock.is_null() || !self.expanded {
+            return;
+        }
+        self.remember();
+        let mut r = EMPTY;
+        unsafe {
+            GetWindowRect(self.dock, &mut r);
+            let r = with_room(r, self.on, self.edge, scale(beside, self.dpi));
+            let keep = GetWindowLongPtrW(menu, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP;
+            SetWindowLongPtrW(
+                menu,
+                GWL_STYLE,
+                (WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS) as isize,
+            );
+            SetWindowLongPtrW(
+                menu,
+                GWL_EXSTYLE,
+                (keep | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) as isize,
+            );
+            // The dock's own: always above it, and when it closes the dock
+            // has the keyboard again.
+            SetWindowLongPtrW(menu, GWLP_HWNDPARENT, self.dock as isize);
+            let pref = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(
+                menu,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &pref as *const _ as *const _,
+                std::mem::size_of_val(&pref) as u32,
+            );
+            // Onto the display first: crossing to another scale resizes it,
+            // and the size after that is the one that stays.
+            SetWindowPos(
+                menu,
+                std::ptr::null_mut(),
+                r.left,
+                r.top,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+            SetWindowPos(
+                menu,
+                HWND_TOPMOST,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS,
+            );
+            SetForegroundWindow(menu);
+        }
+    }
+
     /// Folded: if the dock still has the keyboard, the app that had it before
     /// gets it back (the desktop, when that app is gone).
     fn give_back(&mut self) {
         let previous = std::mem::replace(&mut self.previous, std::ptr::null_mut());
         unsafe {
-            if GetForegroundWindow() != self.dock {
+            if !ours(GetForegroundWindow()) {
                 return;
             }
             let to = if !previous.is_null() && IsWindow(previous) != 0 {
@@ -865,7 +981,7 @@ impl State {
 
     fn remember(&mut self) {
         let fg = unsafe { GetForegroundWindow() };
-        if fg != self.dock && fg != self.me {
+        if !ours(fg) {
             self.previous = fg;
         }
     }
@@ -897,4 +1013,36 @@ fn main_window_of(pid: u32) -> Option<HWND> {
     };
     unsafe { EnumWindows(Some(each), &mut f as *mut _ as LPARAM) };
     (!f.found.is_null()).then_some(f.found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(left: i32, right: i32) -> RECT {
+        RECT {
+            left,
+            top: 0,
+            right,
+            bottom: 1040,
+        }
+    }
+
+    #[test]
+    fn the_menus_window_grows_inward_and_stays_on_the_display() {
+        // A second display, to the left of the main one.
+        let display = rect(-1920, 0);
+        let span = |r: RECT| (r.left, r.right);
+        let right = with_room(rect(-312, 0), display, Edge::Right, 700);
+        assert_eq!(span(right), (-1012, 0));
+        let left = with_room(rect(-1920, -1608), display, Edge::Left, 700);
+        assert_eq!(span(left), (-1920, -908));
+        let small = with_room(rect(-312, 0), display, Edge::Right, 5000);
+        assert_eq!(span(small), (-1920, 0));
+    }
+
+    #[test]
+    fn ampersands_in_a_name_are_shown() {
+        assert_eq!(menu_text("R&D"), "R&&D");
+    }
 }

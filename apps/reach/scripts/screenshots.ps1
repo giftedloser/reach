@@ -55,7 +55,7 @@ Shots "Reach" {
     Save-AppWindow $proc "$outDir\rail.png"
     Toggle $shell
     Save-AppWindow $proc "$outDir\panel.png"
-    Click $dock 252 17
+    Click $dock 210 17
     Click $dock 80 162
     Save-AppWindow $proc "$outDir\settings.png"
 }

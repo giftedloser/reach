@@ -11,6 +11,8 @@
 //! Folded, the same frame is a 46px rail on the screen edge: the mark in
 //! the title strip and a card of open and pinned connections.
 
+mod app_menu;
+mod over;
 mod settings_view;
 mod sheets;
 
@@ -190,6 +192,8 @@ pub struct Dock {
     sheet: Option<Sheet>,
     settings: SettingsPage,
     menu: Option<ContextMenu<Dock>>,
+    /// The app menu's own window, from the last time it was open.
+    over: Option<gpui::WindowHandle<over::OverMenu>>,
     /// A file picker is open: losing focus to it mustn't fold the dock.
     prompting: bool,
     picture: Picture,
@@ -234,8 +238,26 @@ impl MenuHost for Dock {
         self.menu.as_ref()
     }
     fn menu_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let h = self.search.read(cx).focus_handle.clone();
+        // Back to what is showing: Settings, an editor or the list.
+        let field = self
+            .sheet
+            .as_ref()
+            .and_then(|s| s.fields(cx).into_iter().next());
+        let h = if self.settings.open {
+            self.settings_focus.clone()
+        } else {
+            field
+                .as_ref()
+                .unwrap_or(&self.search)
+                .read(cx)
+                .focus_handle
+                .clone()
+        };
         window.focus(&h);
+        // The app menu had the keyboard in a window of its own.
+        if self.over.take().is_some() && self.out.is_some() {
+            Self::shell(cx).send(Cmd::Focus);
+        }
     }
 }
 
@@ -250,6 +272,14 @@ impl Dock {
         })];
         // Focus leaving Reach folds the panel, unless a file picker took it.
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if menu::is_over(this) {
+                // Its menu has the keyboard, or another app does.
+                if !window.is_window_active() {
+                    let dock = cx.entity();
+                    Self::menu_left(&dock, window.window_handle(), cx);
+                }
+                return;
+            }
             let folds = cx.global::<AppState>().settings.fold_on_blur;
             if folds && !window.is_window_active() && this.out.is_some() && !this.prompting {
                 this.fold(cx);
@@ -286,6 +316,11 @@ impl Dock {
             .filter(|c| vault::has(&c.id))
             .map(|c| c.id.clone())
             .collect();
+        // The tray's Connect list follows the pins.
+        Self::shell(cx).send(Cmd::Pins(cx.global::<Library>().pins()));
+        subs.push(cx.observe_global::<Library>(|_, cx| {
+            Self::shell(cx).send(Cmd::Pins(cx.global::<Library>().pins()));
+        }));
         Self {
             focus: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
@@ -304,6 +339,7 @@ impl Dock {
             sheet: None,
             settings: SettingsPage::default(),
             menu: None,
+            over: None,
             prompting: false,
             picture: Picture::default(),
             saved_passwords,
@@ -474,6 +510,12 @@ impl Dock {
             Event::OpenSettings => {
                 self.open(Out::Held, None, cx);
                 self.open_settings(window, cx);
+            }
+            Event::Connect(id) => {
+                let Some(c) = cx.global::<Library>().get(&id).cloned() else {
+                    return;
+                };
+                self.go_from_outside(c, window, cx);
             }
             Event::Quit => crate::quit(cx),
         }
@@ -715,7 +757,10 @@ impl Dock {
         match result {
             Ok((child, file)) => {
                 Self::shell(cx).send(Cmd::Started(child.id()));
-                self.errors.remove(&c.id);
+                let over = self.errors.remove(&c.id);
+                if over.is_some() && self.notice == over {
+                    self.notice = None;
+                }
                 let id = c.id.clone();
                 self.sessions.push(Session {
                     conn: c,
@@ -744,6 +789,37 @@ impl Dock {
                 cx.notify();
             }
         }
+    }
+
+    /// Connect from the tray or the folded rail, where there is no room for
+    /// a message. Never takes this as the second Connect that approves a
+    /// changed file: a problem opens the dock at the connection that has it,
+    /// and approving is done there, beside what it says.
+    fn go_from_outside(&mut self, c: Connection, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, name) = (c.id.clone(), c.name.clone());
+        self.unapproved = None;
+        self.go(c, cx);
+        let problem = self.errors.get(&id).cloned();
+        if problem.is_none() || self.open_at(&id).is_some() {
+            return;
+        }
+        if self.settings.open {
+            self.close_settings(window, cx);
+        }
+        self.menu = None;
+        self.set_tab(Tab::Connections, window, cx);
+        // In full under the list: its row only has room for the start.
+        self.notice = problem;
+        // Found by its name, so it shows however long the list is and
+        // whichever groups are folded.
+        self.search.update(cx, |s, cx| s.set_text(&name, cx));
+        self.selected = self
+            .rows(cx)
+            .iter()
+            .position(|r| matches!(r, Row::Conn { conn, .. } if conn.id == id))
+            .unwrap_or(0);
+        Self::shell(cx).send(Cmd::Focus);
+        self.open(Out::Held, Some(window), cx);
     }
 
     fn toggle_pin(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -915,9 +991,7 @@ impl Dock {
         let p = ui::palette(cx);
         let groups = cx.global::<Library>().groups();
         let place = groups.iter().position(|g| *g == name).unwrap_or(0);
-        let all_folded = groups
-            .iter()
-            .all(|g| self.folded.contains(&format!("group:{g}")));
+        let all_folded = self.all_folded(&groups);
         let (edit, up, down, add) = (name.clone(), name.clone(), name.clone(), name.clone());
         let mut entries: Vec<Entry<Dock>> = vec![
             Entry::Header {
@@ -978,18 +1052,7 @@ impl Dock {
             }),
             None,
             cx,
-            move |this: &mut Dock, _, cx| {
-                for g in cx.global::<Library>().groups() {
-                    let key = format!("group:{g}");
-                    if all_folded {
-                        this.folded.remove(&key);
-                    } else {
-                        this.folded.insert(key);
-                    }
-                }
-                this.selected = 0;
-                cx.notify();
-            },
+            move |this: &mut Dock, _, cx| this.fold_groups(!all_folded, cx),
         ));
         self.out = Some(Out::Held);
         menu::open(self, at, entries, window, cx);
@@ -1201,7 +1264,11 @@ impl Dock {
     fn title_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = ui::palette(cx);
         let editing_settings = self.settings.open;
-        let hotkey = ui::keys::pretty_keys(&cx.global::<AppState>().settings.hotkey);
+        let s = &cx.global::<AppState>().settings;
+        let hotkey = ui::keys::pretty_keys(&s.hotkey);
+        let vis = |id: &str| univrs_core::buttons::shown(&s.hidden_buttons, id);
+        let (menu_button, settings) = (vis("menu"), vis("settings"));
+        let fold = app_menu::shows_fold(s);
         div()
             .h(px(TITLE_H))
             .flex_none()
@@ -1211,8 +1278,15 @@ impl Dock {
             .pl(px(12.))
             // The fold button sits where the rail's star is, so opening and
             // folding are clicks on the same spot.
-            .pr(px(shell::RAIL_W / 2.0 - 12.0))
+            .pr(px(app_menu::STRIP_END))
             .gap(px(6.))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, w, cx| {
+                    w.prevent_default();
+                    this.strip_menu(ev.position, w, cx)
+                }),
+            )
             .child(ui::icon(Icon::Star, 13., p.accent))
             .when(cx.global::<AppState>().settings.show_wordmark, |d| {
                 d.child(
@@ -1224,23 +1298,41 @@ impl Dock {
                 )
             })
             .child(div().flex_1())
-            .child(
-                ui::icon_button("settings", Icon::Settings, editing_settings, cx)
-                    .tooltip(ui::tip("Settings", None))
-                    .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                        if this.settings.open {
-                            this.close_settings(w, cx)
-                        } else {
-                            this.open_settings(w, cx)
-                        }
-                    })),
-            )
-            .child(div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(p.line_strong))
-            .child(
-                ui::icon_button("fold", Icon::Sidebar, false, cx)
-                    .tooltip(ui::tip("Fold", Some(hotkey)))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fold(cx))),
-            )
+            .when(settings, |d| {
+                d.child(
+                    ui::icon_button("settings", Icon::Settings, editing_settings, cx)
+                        .tooltip(ui::tip_for("Settings", "open_settings", cx))
+                        .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                            if this.settings.open {
+                                this.close_settings(w, cx)
+                            } else {
+                                this.open_settings(w, cx)
+                            }
+                        })),
+                )
+            })
+            .when(menu_button, |d| {
+                let open = menu::is_app_open(self);
+                d.child(
+                    ui::icon_button("menu", Icon::Menu, open, cx)
+                        // The menu's window covers this one, which would
+                        // otherwise think the pointer is still here.
+                        .when(!open, |b| b.tooltip(ui::tip_for("Menu", "app_menu", cx)))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, w, cx| this.toggle_app_menu(w, cx)),
+                        ),
+                )
+            })
+            .when((settings || menu_button) && fold, |d| {
+                d.child(div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(p.line_strong))
+            })
+            .when(fold, |d| {
+                d.child(
+                    ui::icon_button("fold", Icon::Sidebar, false, cx)
+                        .tooltip(ui::tip("Fold", Some(hotkey)))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.fold(cx))),
+                )
+            })
             .into_any_element()
     }
 
@@ -1974,9 +2066,9 @@ impl Dock {
                     .when(open, |d| d.bg(p.panel_2))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.hover).text_color(p.fg))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.go(go.clone(), cx)),
-                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                        this.go_from_outside(go.clone(), w, cx)
+                    }))
                     .child(c.initials())
                     .when(open || err, |d| {
                         d.child(
@@ -2078,6 +2170,12 @@ impl Render for Dock {
                 } else {
                     this.open_settings(w, cx)
                 }
+            }))
+            .on_action(cx.listener(|this, _: &AppMenu, w, cx| {
+                if this.out.is_none() {
+                    return cx.propagate();
+                }
+                this.app_menu_key(w, cx)
             }))
             // Drop an .rdp file or a library anywhere on the dock to import it.
             .drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.bg(p.accent_soft))

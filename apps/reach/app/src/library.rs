@@ -182,6 +182,15 @@ pub fn new_id() -> String {
 }
 
 impl Library {
+    /// The pinned connections, by id and name, for the tray menu.
+    pub fn pins(&self) -> Vec<(String, String)> {
+        self.connections
+            .iter()
+            .filter(|c| c.pinned)
+            .map(|c| (c.id.clone(), c.name.clone()))
+            .collect()
+    }
+
     /// The library and, when the file couldn't be read, why.
     pub fn load() -> (Self, Option<String>) {
         if std::env::var_os("REACH_DEMO").is_some() {

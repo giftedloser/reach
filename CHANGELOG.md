@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- An icon that's on takes the theme's accent, with no shaded box behind it.
+- A menu button (☰) in the title strip: new connections, the library, the dock's edge and display, themes, settings and help. F10 opens it from the keyboard. Its submenus open over the desktop, and never past the screen's edge.
+- The tray menu has Connect, a list of your pinned connections.
+- When a connection picked from the tray or the folded rail can't open, the dock opens at it with the whole reason. A changed RemoteApp file that needs approving is only ever approved there, beside its warning.
+- Right-click the title strip to show or hide its buttons, or use Settings > Dock. The menu and Settings buttons are never both hidden.
+- Closing a right-click menu in Settings or an editor gives the keyboard back to it.
+
 ## 0.4.1 (2026-12-10)
 
 - Security: updated serde_json for RUSTSEC-2026-0650.

@@ -183,6 +183,9 @@ pub struct Settings {
     pub rail_pins: bool,
     /// The serif "Reach" beside the mark in the title strip.
     pub show_wordmark: bool,
+    /// Title strip buttons put away: "menu", "settings", "fold". The menu
+    /// and Settings are never both hidden.
+    pub hidden_buttons: Vec<String>,
     /// Groups start folded in the list.
     pub groups_folded: bool,
     /// Less space between the rows and groups of the list.
@@ -224,6 +227,7 @@ impl Default for Settings {
             yield_to_fullscreen: true,
             rail_pins: true,
             show_wordmark: true,
+            hidden_buttons: Vec::new(),
             groups_folded: true,
             compact_list: false,
             list_details: true,
@@ -258,6 +262,7 @@ impl Settings {
         self.hover_delay_ms = self.hover_delay_ms.clamp(0, 1500);
         self.pane_gap = self.pane_gap.map(|g| g.clamp(0.0, 16.0));
         self.rdp.clamp();
+        univrs_core::buttons::keep_a_way_in(&mut self.hidden_buttons);
     }
 
     /// Write the settings file with every option spelled out, if there is

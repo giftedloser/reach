@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 pub use univrs_ui::actions::*;
 use univrs_ui::keys::Binding;
 
-actions!(reach, [Quit, NewConnection, OpenSettings]);
+actions!(reach, [Quit, NewConnection, OpenSettings, AppMenu]);
 
 macro_rules! b {
     ($name:literal, $action:ident, $mac:literal, $win:literal) => {
@@ -27,6 +27,7 @@ pub fn defaults() -> Vec<Binding> {
         b!("select_previous", SelectPrevious, "up", "up", "Dock"),
         b!("new_connection", NewConnection, "cmd-n", "ctrl-n", "Dock"),
         b!("open_settings", OpenSettings, "cmd-,", "ctrl-,", "Dock"),
+        b!("app_menu", AppMenu, "f10", "f10", "Dock"),
         // menus and the editors (shared with Orbit and Moon)
         b!("overlay_dismiss", Dismiss, "escape", "escape", "Overlay"),
         b!("overlay_confirm", Confirm, "enter", "enter", "Overlay"),
