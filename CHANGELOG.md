@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.2 (2026-12-31)
+
+- An update from 0.4 or earlier shows the new background. It kept the old
+  shooting star, which is still there to pick in Settings.
+- The folded rail has a picture made for its width, bright enough to see.
+
 ## 0.5.1 (2026-12-31)
 
 - Reach opens again after an update that had to close it.

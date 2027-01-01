@@ -1179,6 +1179,13 @@ impl Dock {
             .live(state.settings.backdrop_motion);
         let motion = state.settings.backdrop_motion;
         let b = self.picture.bounds.get()?;
+        // The rail holds a few letters, not text to read: its picture can be
+        // stronger, and has to be to show at all at that width.
+        let strength = if b.size.width < px(80.) {
+            (strength * 2.6).min(0.8)
+        } else {
+            strength
+        };
         let s = window.scale_factor();
         let view = window.viewport_size();
         let dev = |v: Pixels| (f32::from(v) * s).round().max(0.0) as u32;

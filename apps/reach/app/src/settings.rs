@@ -147,7 +147,7 @@ impl RdpDefaults {
 
 /// The settings file's version. Files from before versions were written
 /// are 0.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -157,8 +157,8 @@ pub struct Settings {
     /// The accent: "theme" for the theme's own (Starlight in Reach's themes),
     /// or a colour such as "#a9b8ff".
     pub accent: String,
-    /// "comet" (Reach's shooting star), "theme" (the theme's own scene), a
-    /// scene's name, or "off".
+    /// "theme" (the theme's own scene), a scene's name such as "comet", or
+    /// "off".
     pub backdrop: String,
     pub backdrop_strength: f32,
     /// Sparse animated details above the cached scene, only while active.
@@ -293,6 +293,12 @@ impl Settings {
     /// A settings file's text, brought up to date.
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         let mut s: Settings = toml::from_str(text)?;
+        // The comet was the default, written out whether or not it was
+        // chosen, and it hid the theme's own scene after an update.
+        let old = s.version < 2 || !text.parse::<toml::Table>()?.contains_key("version");
+        if old && s.backdrop == "comet" {
+            s.backdrop = "theme".into();
+        }
         s.version = VERSION;
         s.clamp();
         Ok(s)
@@ -395,6 +401,20 @@ mod tests {
         ] {
             let s = Settings::parse(text).unwrap();
             assert_ne!(s.theme, "Reach", "{text}");
+        }
+    }
+
+    #[test]
+    fn the_comet_was_only_the_old_default() {
+        for (text, want) in [
+            ("backdrop = \"comet\"\n", "theme"),
+            ("version = 1\nbackdrop = \"comet\"\n", "theme"),
+            ("version = 1\nbackdrop = \"off\"\n", "off"),
+            ("version = 1\nbackdrop = \"moon\"\n", "moon"),
+            // Chosen since: kept.
+            ("version = 2\nbackdrop = \"comet\"\n", "comet"),
+        ] {
+            assert_eq!(Settings::parse(text).unwrap().backdrop, want, "{text}");
         }
     }
 
