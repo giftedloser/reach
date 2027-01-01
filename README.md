@@ -1,4 +1,4 @@
-<a href="https://loserlabs.dev/reach"><img src="apps/reach/assets/brand/card.png" width="100%" alt="Reach: a dock for Remote Desktop on Windows. Rust, GPUI." /></a>
+<a href="https://loserlabs.dev/reach"><img src="apps/reach/assets/brand/card.webp" width="100%" alt="Reach: every remote desktop you have, one key away. Windows." /></a>
 
 <p align="center">
   <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-A9B8FF?style=flat-square&labelColor=0A0B0D">
