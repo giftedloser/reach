@@ -51,9 +51,9 @@ use univrs_ui::{
 /// The family's title strip.
 const TITLE_H: f32 = 34.0;
 
-/// How the card is framed, worked out as Orbit and Moon work theirs out: the
-/// pane spacing and two points more at the sides and foot, two points under
-/// the title strip, and no frame at all with no spacing.
+/// How the card is framed, worked out as every family app works out its
+/// cards: the card spacing at the sides and foot, a little under the title
+/// strip, corners that grow with the space, and no frame at all when flush.
 #[derive(Clone, Copy)]
 struct Frame {
     margin: f32,
@@ -63,17 +63,11 @@ struct Frame {
 
 impl Frame {
     fn new(gap: f32) -> Self {
-        if gap < 0.5 {
-            return Self {
-                margin: 0.0,
-                top: 0.0,
-                radius: 0.0,
-            };
-        }
+        let s = ui::chrome::Spacing::of(gap);
         Self {
-            margin: gap + 2.0,
-            top: 2.0,
-            radius: 10.0,
+            margin: s.gap,
+            top: s.top,
+            radius: s.radius,
         }
     }
 
@@ -180,6 +174,8 @@ pub struct Dock {
     /// The pointer is over the dock's window.
     pointer_over: bool,
     selected: usize,
+    list_scroll: gpui::ScrollHandle,
+    row_indices: Vec<usize>,
     sessions: Vec<Session>,
     errors: HashMap<String, String>,
     /// A RemoteApp whose changed file you were warned about at Connect, by
@@ -267,9 +263,11 @@ impl Dock {
         let mut subs = vec![cx.subscribe(&search, |this, _, ev, cx| {
             if let ui::input::InputEvent::Changed = ev {
                 this.selected = 0;
+                this.list_scroll.scroll_to_top_of_item(0);
                 cx.notify();
             }
         })];
+        subs.push(ui::keys::intercept(window, cx, Self::record_key));
         // Focus leaving Reach folds the panel, unless a file picker took it.
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if menu::is_over(this) {
@@ -329,11 +327,13 @@ impl Dock {
             out: None,
             hover_task: None,
             selected: 0,
+            list_scroll: gpui::ScrollHandle::new(),
+            row_indices: Vec::new(),
             sessions: Vec::new(),
             errors: HashMap::new(),
             unapproved: None,
             folded,
-            notice: problems.first().cloned(),
+            notice: (!problems.is_empty()).then(|| problems.join("\n")),
             good_news: None,
             pointer_over: false,
             sheet: None,
@@ -439,9 +439,17 @@ impl Dock {
     }
 
     /// Fold and hand the keyboard back to the app that had it.
-    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.out.is_none() {
             return cx.propagate();
+        }
+        // An editor or Settings is showing, though a click beside its fields
+        // took the keyboard from it: this is still its Esc.
+        if self.sheet.is_some() {
+            return self.close_sheet(window, cx);
+        }
+        if self.settings.open {
+            return self.settings_dismiss(window, cx);
         }
         // First Esc clears a search; the next folds.
         if !self.search.read(cx).text().is_empty() {
@@ -498,6 +506,10 @@ impl Dock {
                 let key = ui::keys::pretty_keys(&cx.global::<AppState>().settings.hotkey);
                 self.notice = Some(format!(
                     "{key} is taken by another app. Choose another shortcut in Settings."
+                ));
+                // Settings covers the list's notice.
+                self.settings.note = Some(format!(
+                    "{key} is taken by another app. Choose another shortcut."
                 ));
                 cx.notify();
             }
@@ -561,17 +573,20 @@ impl Dock {
     fn credential_rows(&self, cx: &App) -> Vec<Row> {
         let lib = cx.global::<Library>();
         let query = self.query(cx);
+        if query.is_empty() {
+            return lib.credentials.iter().cloned().map(Row::Cred).collect();
+        }
+        let matcher = univrs_core::fuzzy::Query::new(&query);
         let mut hits: Vec<(i32, &Credential)> = lib
             .credentials
             .iter()
             .filter_map(|c| {
-                univrs_core::fuzzy::score(&query, &format!("{} {}", c.name, c.username))
-                    .map(|(s, _)| (s, c))
+                matcher
+                    .rank(&format!("{} {}", c.name, c.username))
+                    .map(|s| (s, c))
             })
             .collect();
-        if !query.is_empty() {
-            hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-        }
+        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
         hits.into_iter()
             .map(|(_, c)| Row::Cred(c.clone()))
             .collect()
@@ -601,6 +616,7 @@ impl Dock {
         };
 
         if !query.is_empty() {
+            let matcher = univrs_core::fuzzy::Query::new(&query);
             let mut hits: Vec<(i32, Connection)> = lib
                 .connections
                 .iter()
@@ -610,9 +626,7 @@ impl Dock {
                         .map(|s| &s.conn)
                         .filter(|c| lib.get(&c.id).is_none()),
                 )
-                .filter_map(|c| {
-                    univrs_core::fuzzy::score(&query, &c.haystack()).map(|(s, _)| (s, c.clone()))
-                })
+                .filter_map(|c| matcher.rank(&c.haystack()).map(|s| (s, c.clone())))
                 .collect();
             hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
             let mut items: Vec<Connection> = hits.into_iter().map(|(_, c)| c).collect();
@@ -664,22 +678,28 @@ impl Dock {
             .cloned()
             .collect();
         section(&mut out, "other".into(), "Other".into(), ungrouped);
-        let mut recent: Vec<Connection> = lib
+        let mut recent: Vec<&Connection> = lib
             .connections
             .iter()
             .filter(|c| c.last_used.is_some())
-            .cloned()
             .collect();
         recent.sort_by_key(|c| std::cmp::Reverse(c.last_used));
         recent.truncate(5);
-        section(&mut out, "recent".into(), "Recent".into(), recent);
+        section(
+            &mut out,
+            "recent".into(),
+            "Recent".into(),
+            recent.into_iter().cloned().collect(),
+        );
         out
     }
 
-    fn selectable_count(rows: &[Row]) -> usize {
+    // Keyboard selection counts actions. The scroll handle counts every
+    // child, including folded and expanded section headers.
+    fn row_indices(rows: &[Row]) -> impl Iterator<Item = usize> + '_ {
         rows.iter()
-            .filter(|r| !matches!(r, Row::Header { .. }))
-            .count()
+            .enumerate()
+            .filter_map(|(i, r)| (!matches!(r, Row::Header { .. })).then_some(i))
     }
 
     fn selected_row(&self, cx: &App) -> Option<Row> {
@@ -696,9 +716,19 @@ impl Dock {
         if self.out.is_none() {
             return cx.propagate();
         }
-        let n = Self::selectable_count(&self.rows(cx)) as isize;
+        // The list is behind an editor or Settings.
+        if self.sheet.is_some() || self.settings.open {
+            return;
+        }
+        let n = self.row_indices.len() as isize;
         if n > 0 {
             self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+            if self.selected == 0 {
+                self.list_scroll.scroll_to_top_of_item(0);
+            } else {
+                self.list_scroll
+                    .scroll_to_item(self.row_indices[self.selected]);
+            }
             cx.notify();
         }
     }
@@ -706,6 +736,12 @@ impl Dock {
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.out.is_none() {
             return cx.propagate();
+        }
+        if self.sheet.is_some() {
+            return self.submit_sheet(false, window, cx);
+        }
+        if self.settings.open {
+            return;
         }
         match self.selected_row(cx) {
             Some(Row::Conn { conn, .. }) => self.go(conn, cx),
@@ -810,14 +846,22 @@ impl Dock {
         self.set_tab(Tab::Connections, window, cx);
         // In full under the list: its row only has room for the start.
         self.notice = problem;
+        let this = cx.weak_entity();
         // Found by its name, so it shows however long the list is and
         // whichever groups are folded.
         self.search.update(cx, |s, cx| s.set_text(&name, cx));
-        self.selected = self
-            .rows(cx)
-            .iter()
-            .position(|r| matches!(r, Row::Conn { conn, .. } if conn.id == id))
-            .unwrap_or(0);
+        // After the search's own change, which goes back to the first row.
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                this.selected = this
+                    .rows(cx)
+                    .iter()
+                    .filter(|r| !matches!(r, Row::Header { .. }))
+                    .position(|r| matches!(r, Row::Conn { conn, .. } if conn.id == id))
+                    .unwrap_or(0);
+                cx.notify();
+            });
+        });
         Self::shell(cx).send(Cmd::Focus);
         self.open(Out::Held, Some(window), cx);
     }
@@ -1125,12 +1169,15 @@ impl Dock {
         }
         let state = cx.global::<AppState>();
         let strength = state.settings.backdrop_strength;
-        let look = Look::new(&state.settings.backdrop, &state.theme).or_else(|| {
-            // A scene name Reach doesn't know: its own star.
-            (state.settings.backdrop != "off")
-                .then(|| Look::new("comet", &state.theme))
-                .flatten()
-        })?;
+        let look = Look::new(&state.settings.backdrop, &state.theme)
+            .or_else(|| {
+                // A scene name Reach doesn't know: its own star.
+                (state.settings.backdrop != "off")
+                    .then(|| Look::new("comet", &state.theme))
+                    .flatten()
+            })?
+            .live(state.settings.backdrop_motion);
+        let motion = state.settings.backdrop_motion;
         let b = self.picture.bounds.get()?;
         let s = window.scale_factor();
         let view = window.viewport_size();
@@ -1173,7 +1220,7 @@ impl Dock {
             })
             .detach();
         }
-        let (_, made, img) = self.picture.image.clone()?;
+        let (printed, made, img) = self.picture.image.clone()?;
         let cover = cx
             .global::<AppState>()
             .palette
@@ -1183,7 +1230,7 @@ impl Dock {
         Some(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| {
+                move |bounds, _, window, cx| {
                     let at = |v: u32| px(v as f32 / s);
                     // While a new size is being made, show the last picture
                     // where it was made, cut to the card.
@@ -1194,6 +1241,14 @@ impl Dock {
                     window.with_content_mask(Some(gpui::ContentMask { bounds }), |w| {
                         let _ = w.paint_image(rect, gpui::Corners::all(r), img.clone(), 0, false);
                     });
+                    // The scene spans the window, the card shows its part.
+                    if motion && printed == look && made == slice {
+                        let frame =
+                            Bounds::new(gpui::point(px(0.), px(0.)), window.viewport_size());
+                        window.with_content_mask(Some(gpui::ContentMask { bounds }), |w| {
+                            backdrop::paint_live(look, &img, frame, bounds, made.window, w, cx);
+                        });
+                    }
                     window.paint_quad(fill(bounds, cover).corner_radii(r));
                 },
             )
@@ -1494,12 +1549,13 @@ impl Dock {
                 this.folded.insert(key.clone());
             }
             this.selected = 0;
+            this.list_scroll.scroll_to_top_of_item(0);
             cx.notify();
         }))
         .into_any_element()
     }
 
-    /// Orbit's row shell: selected on hover, panel-2 when selected.
+    /// The keyboard and pointer share one active row.
     fn row_shell(
         &self,
         id: SharedString,
@@ -1520,7 +1576,19 @@ impl Dock {
             .gap(px(9.))
             .rounded(px(6.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(p.panel_2))
+            .flex_none()
+            .when(selected, |d| {
+                d.bg(p.accent.opacity(0.11)).child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .w(px(2.))
+                        .rounded(px(1.))
+                        .bg(p.accent),
+                )
+            })
             .when(!selected, |d| d.hover(|s| s.bg(p.hover)))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.selected != index {
@@ -1531,7 +1599,7 @@ impl Dock {
     }
 
     /// Orbit's run hint: "Connect ↵" on the selected row.
-    fn run_hint(selected: bool, label: &'static str, cx: &App) -> AnyElement {
+    fn run_hint(label: &'static str, cx: &App) -> AnyElement {
         let p = ui::palette(cx);
         div()
             .flex_none()
@@ -1539,10 +1607,9 @@ impl Dock {
             .items_center()
             .gap(px(4.))
             .text_size(px(10.5))
-            .text_color(p.fg_dim)
+            .text_color(p.accent)
             .child(label)
             .child(ui::kbd("↵", cx))
-            .when(!selected, |d| d.hidden())
             .into_any_element()
     }
 
@@ -1617,18 +1684,25 @@ impl Dock {
             tip = tip.line(e.clone());
         }
         let group = SharedString::from(format!("conn-{}-{index}", conn.id));
-        let (go, edit, menu_c) = (conn.clone(), conn.clone(), conn.clone());
+        let go = Rc::new(conn.clone());
+        let (edit, menu_c) = (go.clone(), go.clone());
         let menu_open = self.menu.is_some();
         self.row_shell(group.clone(), index, cx)
             // No tooltip over an open menu.
             .when(!menu_open, |d| d.tooltip(tip.max_width(TIP_W).build()))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.go(go.clone(), cx)))
+            // A double click is one Connect: the second would approve a
+            // changed file before its warning could be read.
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() < 2 {
+                    this.go((*go).clone(), cx)
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
                     // Keep the menu focused: the dock would take focus on mouse-down.
                     w.prevent_default();
-                    this.conn_menu(menu_c.clone(), ev.position, w, cx)
+                    this.conn_menu((*menu_c).clone(), ev.position, w, cx)
                 }),
             )
             .child(
@@ -1667,6 +1741,12 @@ impl Dock {
                             })
                             .when(error.is_some(), |d| {
                                 d.child(ui::icon(Icon::Warning, 12., p.err))
+                            })
+                            .when(selected, |d| {
+                                d.child(div().flex_1()).child(Self::run_hint(
+                                    if open.is_some() { "Switch" } else { "Connect" },
+                                    cx,
+                                ))
                             }),
                     )
                     // A problem is said either way.
@@ -1676,7 +1756,13 @@ impl Dock {
                                 .truncate()
                                 .text_size(px(10.5))
                                 .font_family(mono)
-                                .text_color(if error.is_some() { p.err } else { p.fg_faint })
+                                .text_color(if error.is_some() {
+                                    p.err
+                                } else if selected {
+                                    p.fg_muted
+                                } else {
+                                    p.fg_dim
+                                })
                                 .child(match (&error, open) {
                                     (Some(e), _) => e.clone(),
                                     (None, Some(at)) => {
@@ -1687,11 +1773,6 @@ impl Dock {
                         )
                     }),
             )
-            .child(Self::run_hint(
-                selected,
-                if open.is_some() { "Switch" } else { "Connect" },
-                cx,
-            ))
             .when(saved, |d| {
                 d.child(
                     Self::edit_button(
@@ -1703,7 +1784,7 @@ impl Dock {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, w, cx| {
                             cx.stop_propagation();
-                            this.edit_connection(Some(edit.clone()), edit.kind, w, cx)
+                            this.edit_connection(Some((*edit).clone()), edit.kind, w, cx)
                         },
                     )),
                 )
@@ -1712,16 +1793,22 @@ impl Dock {
     }
 
     /// A credential row: a plum key, as Orbit marks secrets.
-    fn cred_row(&self, c: &Credential, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn cred_row(
+        &self,
+        c: &Credential,
+        index: usize,
+        uses: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = ui::palette(cx);
         let mono = ui::mono_font(cx);
         let selected = index == self.selected;
         let s = &cx.global::<AppState>().settings;
         let (compact, details) = (s.compact_list, s.list_details);
-        let uses = cx.global::<Library>().users_of(&c.id).len();
         let saved = self.saved_passwords.contains(&c.id);
         let group = SharedString::from(format!("cred-{}", c.id));
-        let (edit, edit2, menu_c) = (c.clone(), c.clone(), c.clone());
+        let edit = Rc::new(c.clone());
+        let (edit2, menu_c) = (edit.clone(), edit.clone());
         let tip = ui::Tip::new(c.name.clone()).code(c.username.clone());
         let menu_open = self.menu.is_some();
         self.row_shell(group.clone(), index, cx)
@@ -1729,14 +1816,14 @@ impl Dock {
                 d.tooltip(tip.max_width(TIP_W).build())
             })
             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                this.edit_credential(Some(edit.clone()), w, cx)
+                this.edit_credential(Some((*edit).clone()), w, cx)
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, w, cx| {
                     // Keep the menu focused: the dock would take focus on mouse-down.
                     w.prevent_default();
-                    this.cred_menu(menu_c.clone(), ev.position, w, cx)
+                    this.cred_menu((*menu_c).clone(), ev.position, w, cx)
                 }),
             )
             .child(
@@ -1769,7 +1856,22 @@ impl Dock {
                                     .text_color(p.fg)
                                     .child(c.name.clone()),
                             )
-                            .when(!saved, |d| d.child(ui::icon(Icon::Warning, 12., p.warn))),
+                            .when(!saved, |d| d.child(ui::icon(Icon::Warning, 12., p.warn)))
+                            .child(div().flex_1())
+                            .when(selected, |d| d.child(Self::run_hint("Edit", cx)))
+                            .when(!selected, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(10.5))
+                                        .text_color(p.fg_dim)
+                                        .child(match uses {
+                                            0 => "unused".to_string(),
+                                            1 => "1 use".to_string(),
+                                            n => format!("{n} uses"),
+                                        }),
+                                )
+                            }),
                     )
                     .when(details || !saved, |d| {
                         d.child(
@@ -1777,7 +1879,7 @@ impl Dock {
                                 .truncate()
                                 .text_size(px(10.5))
                                 .font_family(mono)
-                                .text_color(p.fg_faint)
+                                .text_color(if selected { p.fg_muted } else { p.fg_dim })
                                 .child(if saved {
                                     c.username.clone()
                                 } else {
@@ -1787,24 +1889,11 @@ impl Dock {
                     }),
             )
             .child(
-                div()
-                    .flex_none()
-                    .text_size(px(10.5))
-                    .text_color(p.fg_faint)
-                    .when(selected, |d| d.hidden())
-                    .child(match uses {
-                        0 => "unused".to_string(),
-                        1 => "1 use".to_string(),
-                        n => format!("{n} uses"),
-                    }),
-            )
-            .child(Self::run_hint(selected, "Edit", cx))
-            .child(
                 Self::edit_button(SharedString::from(format!("cedit-{}", c.id)), group, cx)
                     .tooltip(ui::tip("Edit", None))
                     .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                         cx.stop_propagation();
-                        this.edit_credential(Some(edit2.clone()), w, cx)
+                        this.edit_credential(Some((*edit2).clone()), w, cx)
                     })),
             )
             .into_any_element()
@@ -1948,7 +2037,9 @@ impl Dock {
 
     fn list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.rows(cx);
-        let n = Self::selectable_count(&rows);
+        self.row_indices.clear();
+        self.row_indices.extend(Self::row_indices(&rows));
+        let n = self.row_indices.len();
         if self.selected >= n {
             self.selected = n.saturating_sub(1);
         }
@@ -1965,6 +2056,7 @@ impl Dock {
         } else {
             let mut list = div()
                 .id("list")
+                .track_scroll(&self.list_scroll)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -1972,6 +2064,12 @@ impl Dock {
                 .pb(px(10.))
                 .flex()
                 .flex_col();
+            let mut uses = HashMap::<String, usize>::new();
+            if self.tab == Tab::Credentials {
+                for id in lib.connections.iter().filter_map(|c| c.credential.as_ref()) {
+                    *uses.entry(id.clone()).or_default() += 1;
+                }
+            }
             let mut k = 0usize;
             for row in rows {
                 list = list.child(match row {
@@ -1987,7 +2085,7 @@ impl Dock {
                     }
                     Row::Cred(c) => {
                         k += 1;
-                        self.cred_row(&c, k - 1, cx)
+                        self.cred_row(&c, k - 1, uses.get(&c.id).copied().unwrap_or(0), cx)
                     }
                 });
             }
@@ -2143,6 +2241,13 @@ impl Render for Dock {
             .id("dock")
             .key_context("Dock")
             .track_focus(&self.focus)
+            // Out on hover: a click in it keeps it out.
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                if ev.button == MouseButton::Left && this.out == Some(Out::Hover) {
+                    this.out = Some(Out::Held);
+                    this.hover_task = None;
+                }
+            }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                 let over = this.out.is_some() || f32::from(event.position.y) < TITLE_H;
                 if over != this.pointer_over {
@@ -2222,13 +2327,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_card_is_framed_as_orbits_panes_are() {
-        // Orbit's margin is its pane spacing and two more, under a two
-        // point drop; flush panes have no frame.
+    fn keyboard_targets_skip_section_headers() {
+        let indices = |rows: &[Row]| Dock::row_indices(rows).collect::<Vec<_>>();
+        let header = |folded| Row::Header {
+            key: String::new(),
+            label: String::new(),
+            count: 1,
+            folded,
+        };
+        let entry = || Row::Conn {
+            conn: Connection::default(),
+            open: None,
+        };
+        assert_eq!(
+            indices(&[
+                header(true),
+                header(false),
+                entry(),
+                header(false),
+                entry(),
+                entry()
+            ]),
+            vec![2, 4, 5]
+        );
+        assert_eq!(indices(&[entry(), entry()]), vec![0, 1]);
+        assert!(indices(&[header(true)]).is_empty());
+    }
+
+    #[test]
+    fn the_card_is_framed_as_the_familys_cards_are() {
+        // The spacing at the sides and foot, a two point drop at most, and
+        // corners that grow with the space; flush cards have no frame.
         let f = Frame::new(2.0);
-        assert_eq!((f.margin, f.top, f.radius), (4.0, 2.0, 10.0));
+        assert_eq!(f.margin, 2.0);
+        assert_eq!(f.top, 2.0);
+        assert!((f.radius - 10.0 / 3.0).abs() < 1e-5);
         let f = Frame::new(6.0);
-        assert_eq!((f.margin, f.top, f.radius), (8.0, 2.0, 10.0));
+        assert_eq!((f.margin, f.top, f.radius), (6.0, 2.0, 10.0));
         let f = Frame::new(0.0);
         assert_eq!((f.margin, f.top, f.radius), (0.0, 0.0, 0.0));
     }

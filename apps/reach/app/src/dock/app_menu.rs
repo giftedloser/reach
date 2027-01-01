@@ -112,7 +112,7 @@ impl Dock {
             sub("Dock", Some(Icon::Sidebar), dock_menu(cx)),
             Entry::Separator,
             item(
-                "Themes",
+                "Themes…",
                 Some(Icon::Palette),
                 None,
                 cx,
@@ -214,6 +214,7 @@ impl Dock {
             }
         }
         self.selected = 0;
+        self.list_scroll.scroll_to_top_of_item(0);
         cx.notify();
     }
 }

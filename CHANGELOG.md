@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0 (2026-12-31)
+
+### New
+
+- New dithered backgrounds for every theme, each with a picture of its own. The earlier ones are still in Settings.
+- New icons, drawn from the new backgrounds and clear at every size.
+- Reach's own scene can move: sparks stream down the trail. Motion is a setting, and only the window in front animates.
+- A typeface setting for headings, and an accent picker with matched swatches.
+
+### Better
+
+- Keys act on the sheet that's open, the selected connection stays in view, and its details get a full line.
+- A settings or library file Reach can't read is backed up before anything replaces it.
+- Settings, menus and frame spacing are the same across the family of apps.
+- Text fields select, cut and scroll like the rest of Windows.
+
 ## 0.4.2 (2026-12-11)
 
 - An icon that's on takes the theme's accent, with no shaded box behind it.

@@ -7,7 +7,7 @@ fn main() {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("../assets/icon/reach.ico");
             res.set("ProductName", "Reach");
-            res.set("FileDescription", "Reach: the Remote Desktop dock");
+            res.set("FileDescription", "Reach");
             if let Err(e) = res.compile() {
                 println!("cargo:warning=could not embed icon: {e}");
             }

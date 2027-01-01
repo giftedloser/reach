@@ -1303,13 +1303,19 @@ impl Dock {
                             )
                             .into_any_element(),
                         ui::button("save", "Save", ButtonKind::Normal, cx)
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.submit_sheet(false, w, cx)
+                            .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
+                                // The second of a double click isn't a second Save.
+                                if ev.click_count() < 2 {
+                                    this.submit_sheet(false, w, cx)
+                                }
                             }))
                             .into_any_element(),
                         ui::button("save-connect", "Save & Connect", ButtonKind::Primary, cx)
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.submit_sheet(true, w, cx)
+                            .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
+                                // The second of a double click isn't a second Save.
+                                if ev.click_count() < 2 {
+                                    this.submit_sheet(true, w, cx)
+                                }
                             }))
                             .into_any_element(),
                     ],
@@ -1606,8 +1612,11 @@ impl Dock {
                             .into_any_element(),
                         ui::button("save", "Save", ButtonKind::Primary, cx)
                             .child(ui::kbd_on_primary("↵", cx))
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.submit_sheet(false, w, cx)
+                            .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
+                                // The second of a double click isn't a second Save.
+                                if ev.click_count() < 2 {
+                                    this.submit_sheet(false, w, cx)
+                                }
                             }))
                             .into_any_element(),
                     ],
@@ -1711,8 +1720,11 @@ impl Dock {
                             .into_any_element(),
                         ui::button("save", "Save", ButtonKind::Primary, cx)
                             .child(ui::kbd_on_primary("↵", cx))
-                            .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                                this.submit_sheet(false, w, cx)
+                            .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
+                                // The second of a double click isn't a second Save.
+                                if ev.click_count() < 2 {
+                                    this.submit_sheet(false, w, cx)
+                                }
                             }))
                             .into_any_element(),
                     ],

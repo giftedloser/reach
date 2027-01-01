@@ -12,6 +12,7 @@ pub const FONTS: &[&[u8]] = &[
     include_bytes!("../../../../kit/assets/fonts/GeistMono-Regular.ttf"),
     include_bytes!("../../../../kit/assets/fonts/GeistMono-Medium.ttf"),
     include_bytes!("../../../../kit/assets/fonts/GeistSerif-Regular.ttf"),
+    include_bytes!("../../../../kit/assets/fonts/GeistSerif-Square.ttf"),
 ];
 
 impl AssetSource for Assets {

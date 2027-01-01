@@ -196,15 +196,15 @@ impl Library {
         if std::env::var_os("REACH_DEMO").is_some() {
             return (Self::sample(), None);
         }
-        let Ok(text) = std::fs::read_to_string(library_file()) else {
-            return (Self::default(), None);
+        let path = library_file();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => return (Self::default(), Some(crate::settings::set_aside(&path, &e))),
         };
         match toml::from_str::<Library>(&text) {
             Ok(l) => (l, None),
-            Err(e) => (
-                Self::default(),
-                Some(format!("library.toml couldn't be read: {e}")),
-            ),
+            Err(e) => (Self::default(), Some(crate::settings::set_aside(&path, &e))),
         }
     }
 

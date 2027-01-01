@@ -82,12 +82,38 @@ fn watch_config(cx: &mut gpui::App) {
                 continue;
             }
             seen = now;
-            if cx.update(state::AppState::reload).is_err() {
+            if cx.update(reload).is_err() {
                 break;
             }
         }
     })
     .detach();
+}
+
+/// Take up changed files, and pass on what the keys and the shell keep a
+/// copy of.
+#[cfg(windows)]
+fn reload(cx: &mut gpui::App) {
+    use shell::Cmd;
+    let old = cx.global::<state::AppState>().settings.clone();
+    state::AppState::reload(cx);
+    let new = cx.global::<state::AppState>().settings.clone();
+    if new.keybindings != old.keybindings {
+        actions::bind_keys(cx, &new.keybindings);
+    }
+    let shell = &cx.global::<ShellHandle>().0;
+    if new.hotkey != old.hotkey {
+        shell.send(Cmd::Hotkey(settings::parse_hotkey(&new.hotkey)));
+    }
+    if new.edge != old.edge || new.monitor != old.monitor || new.display != old.display {
+        shell.send(Cmd::Place(new.edge, new.target()));
+    }
+    if new.panel_width != old.panel_width {
+        shell.send(Cmd::Width(new.panel_width));
+    }
+    if new.yield_to_fullscreen != old.yield_to_fullscreen {
+        shell.send(Cmd::Yield(new.yield_to_fullscreen));
+    }
 }
 
 #[cfg(windows)]

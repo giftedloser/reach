@@ -10,9 +10,9 @@ use crate::{
     shell::Cmd,
     state::AppState,
 };
-use gpui::{div, prelude::*, px, AnyElement, App, Context, KeyDownEvent, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, Keystroke, SharedString, Window};
 use univrs_core::Rgb;
-use univrs_ui::{self as ui, backdrop::Scene, form, hsla, icon, ButtonKind, Icon};
+use univrs_ui::{self as ui, backdrop, chrome::Spacing, form, hsla, ButtonKind, Icon};
 
 /// How wide the dock opens while Settings is showing, in points.
 pub const SETTINGS_W: f32 = 720.0;
@@ -44,20 +44,6 @@ const SECTIONS: &[(Section, &str, &str, Icon)] = &[
     (Section::About, "nav-about", "About", Icon::Star),
 ];
 
-/// Reach's Starlight, then the shared accent swatches.
-const ACCENTS: &[(u32, &str)] = &[
-    (crate::settings::STARLIGHT, "Starlight"),
-    (0xe7975f, "Copper"),
-    (0xff7a45, "Ember"),
-    (0xf2c94c, "Gold"),
-    (0xb5d36a, "Lime"),
-    (0x5eead4, "Mint"),
-    (0x7cc4ff, "Sky"),
-    (0xa78bfa, "Violet"),
-    (0xf472b6, "Rose"),
-    (0xf2f2f2, "Chalk"),
-];
-
 /// What the settings card keeps between frames.
 #[derive(Default)]
 pub struct SettingsPage {
@@ -67,7 +53,7 @@ pub struct SettingsPage {
     /// or a binding's name.
     recording: Option<&'static str>,
     /// The last theme import's result, or a save problem.
-    note: Option<String>,
+    pub(super) note: Option<String>,
     /// Whether Reach starts at sign-in, read from the registry on open.
     autostart: bool,
     /// Faces on this machine, found when settings open.
@@ -90,8 +76,9 @@ fn toggle(
     f: impl Fn(&mut Settings) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let sw = ui::switch(id, on, cx).on_click(move |_, _, cx| set(cx, |s| f(s)));
-    form::row(label, hint, sw, cx).into_any_element()
+    form::toggle_row(id, label, hint, on, cx)
+        .on_click(move |_, _, cx| set(cx, |s| f(s)))
+        .into_any_element()
 }
 
 fn stepper(
@@ -131,27 +118,12 @@ fn note(text: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The scenes Reach offers, in stepping order: its own first.
-fn scenes() -> Vec<&'static str> {
-    ["comet", "theme"]
-        .into_iter()
-        .chain(std::iter::once(Scene::Moon.name()))
-        .chain(Scene::ALL.iter().map(|sc| sc.name()))
-        .collect()
-}
-
 fn step_size(current: &str, by: isize) -> String {
     let all = crate::settings::WINDOW_SIZES;
     let at = all.iter().position(|(k, _)| *k == current).unwrap_or(0) as isize;
     all[(at + by).rem_euclid(all.len() as isize) as usize]
         .0
         .to_string()
-}
-
-fn step_scene(current: &str, by: isize) -> String {
-    let all = scenes();
-    let at = all.iter().position(|n| *n == current).unwrap_or(0) as isize;
-    all[(at + by).rem_euclid(all.len() as isize) as usize].to_string()
 }
 
 impl Dock {
@@ -189,28 +161,28 @@ impl Dock {
         cx.notify();
     }
 
-    pub(super) fn settings_key_down(
+    /// The keys for the shortcut being recorded, before they can run what
+    /// they are bound to now. False when nothing is being recorded.
+    pub(super) fn record_key(
         &mut self,
-        ev: &KeyDownEvent,
+        ks: &Keystroke,
         _: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(name) = self.settings.recording else {
-            return;
+    ) -> bool {
+        let Some(name) = self.settings.recording.filter(|_| self.settings.open) else {
+            return false;
         };
-        let ks = &ev.keystroke;
         if ks.key == "escape" && !ks.modifiers.modified() {
             self.settings.recording = None;
-            cx.stop_propagation();
             cx.notify();
-            return;
+            return true;
         }
         // A lone modifier is the start of a chord, not the chord.
         if matches!(
             ks.key.as_str(),
             "shift" | "control" | "alt" | "platform" | "function" | ""
         ) {
-            return;
+            return true;
         }
         let mut parts: Vec<String> = Vec::new();
         if ks.modifiers.control {
@@ -250,8 +222,8 @@ impl Dock {
             actions::bind_keys(cx, &kb);
         }
         self.settings.recording = None;
-        cx.stop_propagation();
         cx.notify();
+        true
     }
 
     /// Edge and display take effect at once: the AppBar moves.
@@ -335,7 +307,8 @@ impl Dock {
         let state = cx.global::<AppState>();
         let s = state.settings.clone();
         let all = state.themes.themes.clone();
-        let current = state.theme.name.clone();
+        let theme = state.theme.clone();
+        let current = theme.name.clone();
 
         let originals =
             univrs_core::theme::univrs_themes(&all, univrs_core::theme::ThemeApp::Reach);
@@ -359,16 +332,84 @@ impl Dock {
             cx,
         );
 
+        // With Follow Windows on: which theme for each Windows mode.
+        let paired = |light: bool, cx: &App| -> Option<AnyElement> {
+            let name = if light {
+                s.light_theme.clone()
+            } else {
+                s.dark_theme.clone()
+            };
+            let names: Vec<String> = all
+                .iter()
+                .filter(|t| t.light == light)
+                .map(|t| t.name.clone())
+                .collect();
+            if names.is_empty() {
+                return None;
+            }
+            let at = names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(&name))
+                .unwrap_or(0);
+            let next = names[(at + 1) % names.len()].clone();
+            let prev = names[(at + names.len() - 1) % names.len()].clone();
+            let pick = move |s: &mut Settings, n: String| {
+                if light {
+                    s.light_theme = n
+                } else {
+                    s.dark_theme = n
+                }
+            };
+            Some(row(
+                if light { "Light theme" } else { "Dark theme" },
+                None,
+                stepper(
+                    if light { "light-theme" } else { "dark-theme" },
+                    name,
+                    ("‹", "›"),
+                    move |s| pick(s, prev.clone()),
+                    move |s| pick(s, next.clone()),
+                    cx,
+                ),
+                cx,
+            ))
+        };
+
+        // Accent: Starlight, Reach's own, then the family's swatches.
+        let swatches: Vec<(u32, &'static str)> =
+            std::iter::once((crate::settings::STARLIGHT, "Starlight"))
+                .chain(univrs_core::theme::accent_swatches())
+                .collect();
+        let chosen = s
+            .accent()
+            .map(|c| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b));
+        let light = p.light;
+        let ink_theme = theme.clone();
+        let accent = form::accent_row(
+            "Overrides the theme's accent: focus, selection, the mark and the star.",
+            chosen,
+            &swatches,
+            move |hex| {
+                if light && hex == crate::settings::STARLIGHT {
+                    hsla(Rgb::hex(crate::settings::STARLIGHT_INK))
+                } else {
+                    hsla(ink_theme.accent_ink(Rgb::hex(hex)))
+                }
+            },
+            |c, _, cx| keep_look(cx, c.map(Rgb::hex)),
+            cx,
+        );
+
         // Backdrop: on or off, which scene, how strongly it shows.
         let on = s.backdrop != "off";
-        let mut backdrop = div().flex().flex_col().child(toggle(
+        let mut backdrop_rows = div().flex().flex_col().child(toggle(
             "backdrop",
             "Backdrop",
             Some("A dithered scene behind the dock, painted in the theme's colours."),
             on,
             |s| {
                 s.backdrop = if s.backdrop == "off" {
-                    "comet".into()
+                    "theme".into()
                 } else {
                     "off".into()
                 }
@@ -376,17 +417,8 @@ impl Dock {
             cx,
         ));
         if on {
-            let (label, hint) = match s.backdrop.as_str() {
-                "comet" => ("Shooting star", None),
-                "theme" => ("Theme", Some(Scene::for_theme(&current).label())),
-                other => (
-                    Scene::from_name(other)
-                        .map(|sc| sc.label())
-                        .unwrap_or("Shooting star"),
-                    None,
-                ),
-            };
-            backdrop = backdrop
+            let (label, hint) = backdrop::scene_label(&s.backdrop, &current);
+            backdrop_rows = backdrop_rows
                 .child(row(
                     "Scene",
                     hint,
@@ -394,8 +426,8 @@ impl Dock {
                         "backdrop-scene",
                         label.into(),
                         ("‹", "›"),
-                        |s| s.backdrop = step_scene(&s.backdrop, -1),
-                        |s| s.backdrop = step_scene(&s.backdrop, 1),
+                        |s| s.backdrop = backdrop::step_scene(&s.backdrop, -1),
+                        |s| s.backdrop = backdrop::step_scene(&s.backdrop, 1),
                         cx,
                     ),
                     cx,
@@ -407,87 +439,36 @@ impl Dock {
                         "backdrop-strength",
                         format!("{:.0}%", s.backdrop_strength * 100.0),
                         ("−", "+"),
-                        |s| {
-                            s.backdrop_strength =
-                                ((s.backdrop_strength - 0.05) * 20.0).round() / 20.0
-                        },
-                        |s| {
-                            s.backdrop_strength =
-                                ((s.backdrop_strength + 0.05) * 20.0).round() / 20.0
-                        },
+                        |s| s.backdrop_strength = backdrop::step_strength(s.backdrop_strength, -1),
+                        |s| s.backdrop_strength = backdrop::step_strength(s.backdrop_strength, 1),
                         cx,
                     ),
                     cx,
-                ));
+                ))
+                .children(backdrop::moves(&s.backdrop, &current).then(|| {
+                    toggle(
+                        "backdrop-motion",
+                        "Motion",
+                        backdrop::motion_hint(&s.backdrop, &current),
+                        s.backdrop_motion,
+                        |s| s.backdrop_motion = !s.backdrop_motion,
+                        cx,
+                    )
+                }));
         }
 
-        let theme_accent = s.accent().is_none();
-        let mut accents = div().flex().flex_wrap().items_center().gap(px(6.)).child(
-            div()
-                .id("accent-default")
-                .px(px(8.))
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .rounded(px(11.))
-                .border_1()
-                .border_color(if theme_accent { p.accent } else { p.line })
-                .text_size(px(11.))
-                .text_color(p.fg_muted)
-                .cursor_pointer()
-                .child("Theme")
-                .on_click(|_, _, cx| keep_look(cx, None)),
-        );
-        for (hex, label) in ACCENTS {
-            let rgb = Rgb::hex(*hex);
-            let active = s.accent() == Some(rgb);
-            accents = accents.child(
-                div()
-                    .id(SharedString::from(format!("accent-{label}")))
-                    .size(px(22.))
-                    .rounded(px(11.))
-                    .border_2()
-                    .border_color(if active {
-                        p.fg
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .p(px(2.))
-                    .cursor_pointer()
-                    .tooltip(ui::tip(*label, None))
-                    .child(div().size_full().rounded(px(9.)).bg(hsla(rgb)))
-                    .on_click(move |_, _, cx| keep_look(cx, Some(rgb))),
-            );
-        }
-
+        let import = {
+            let this = cx.entity();
+            move |_: &mut Window, cx: &mut App| this.update(cx, |d, cx| d.import_themes(cx))
+        };
         div()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .justify_between()
-                    .child(title("Theme", cx))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .pb(px(4.))
-                            .child(
-                                ui::button("import-theme", "Import…", ButtonKind::Normal, cx)
-                                    .on_click(cx.listener(|this, _, _, cx| this.import_themes(cx))),
-                            )
-                            .child(
-                                ui::button("themes-folder", "Folder", ButtonKind::Ghost, cx)
-                                    .on_click(|_, _, cx| {
-                                        let dir = crate::settings::themes_dir();
-                                        let _ = std::fs::create_dir_all(&dir);
-                                        cx.open_with_system(&dir);
-                                    }),
-                            ),
-                    ),
-            )
+            .child(form::theme_heading(
+                import,
+                crate::settings::themes_dir(),
+                cx,
+            ))
             .when_some(self.settings.note.clone(), |d, n| {
                 d.child(div().text_size(px(11.)).text_color(p.fg_faint).child(n))
             })
@@ -501,31 +482,14 @@ impl Dock {
                 },
                 cx,
             ))
-            .child(backdrop.pb(px(6.)))
+            .when(s.follow_windows, |d| {
+                d.children(paired(true, cx)).children(paired(false, cx))
+            })
+            .child(accent)
+            .child(backdrop_rows.pb(px(6.)))
             .child(form::shelf("univrs", builtin_cards, cx))
             .child(form::shelf("Community", community_cards, cx))
             .when(!mine.is_empty(), |d| d.child(form::shelf("Yours", mine, cx)))
-            .child(
-                div()
-                    .pt(px(16.))
-                    .pb(px(12.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .border_b_1()
-                    .border_color(p.line)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(div().text_size(px(12.5)).text_color(p.fg).child("Accent"))
-                            .child(div().text_size(px(11.)).text_color(p.fg_dim).child(
-                                "Overrides the theme's accent: focus, selection, the mark and the star.",
-                            )),
-                    )
-                    .child(accents),
-            )
             .into_any_element()
     }
 
@@ -594,31 +558,15 @@ impl Dock {
                 cx,
             )
         };
-        let own_gap = s.pane_gap;
         let gap = cx.global::<AppState>().gap;
-        let spacing = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(ui::segmented(
-                "spacing",
-                &[(true, "Default"), (false, "Custom")],
-                &own_gap.is_none(),
-                move |default, _, cx| {
-                    set(cx, |s| s.pane_gap = if default { None } else { Some(gap) })
-                },
-                cx,
-            ))
-            .when_some(own_gap, |d, g| {
-                d.child(stepper(
-                    "pane-gap",
-                    format!("{g:.0}"),
-                    ("−", "+"),
-                    move |s| s.pane_gap = Some((g - 1.0).max(0.0)),
-                    move |s| s.pane_gap = Some((g + 1.0).min(16.0)),
-                    cx,
-                ))
-            });
+        let spacing = stepper(
+            "pane-gap",
+            Spacing::label(gap),
+            ("−", "+"),
+            move |s| s.pane_gap = Some((gap - 2.0).max(0.0)),
+            move |s| s.pane_gap = Some((gap + 2.0).min(16.0)),
+            cx,
+        );
         div()
             .flex()
             .flex_col()
@@ -641,21 +589,23 @@ impl Dock {
                     cx,
                 ))
             })
-            .child(row(
-                "Start with Windows",
-                Some("Open the rail when you sign in."),
-                ui::switch("autostart", self.settings.autostart, cx).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        let on = !this.settings.autostart;
-                        match crate::autostart::set(on) {
-                            Ok(()) => this.settings.autostart = on,
-                            Err(e) => this.settings.note = Some(e),
-                        }
-                        cx.notify();
-                    },
-                )),
-                cx,
-            ))
+            .child(
+                form::toggle_row(
+                    "autostart",
+                    "Start with Windows",
+                    Some("Open the rail when you sign in."),
+                    self.settings.autostart,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let on = !this.settings.autostart;
+                    match crate::autostart::set(on) {
+                        Ok(()) => this.settings.autostart = on,
+                        Err(e) => this.settings.note = Some(e),
+                    }
+                    cx.notify();
+                })),
+            )
             .when_some(self.settings.note.clone(), |d, n| {
                 d.child(div().pt(px(6.)).text_size(px(11.)).text_color(ui::palette(cx).warn).child(n))
             })
@@ -668,12 +618,7 @@ impl Dock {
                 cx,
             ))
             .child(title("Frame", cx))
-            .child(row(
-                "Spacing",
-                Some("Round the card. Orbit matches your Orbit panes, so the two line up side by side."),
-                spacing,
-                cx,
-            ))
+            .child(row("Card spacing", Some("0 for a flush dock."), spacing, cx))
             .child(toggle(
                 "wordmark",
                 "Wordmark",
@@ -1217,7 +1162,7 @@ impl Dock {
             .child(mono)
             .child(title("Size", cx))
             .child(row(
-                "Text size",
+                "Interface size",
                 Some("Names, labels and menus. Addresses follow in the mono face."),
                 stepper(
                     "ui-size",
@@ -1229,11 +1174,24 @@ impl Dock {
                 ),
                 cx,
             ))
-            .child(div().h(px(10.)))
-            .child(note(
-                "Geist and Geist Mono are the family's faces. Titles stay in Geist Serif.",
+            .child(row(
+                "Headings typeface",
+                Some("Used for titles, the wordmark and empty states."),
+                ui::segmented(
+                    "display-font",
+                    &[
+                        ("Geist Serif".to_string(), "Serif"),
+                        ("Geist Serif Square".to_string(), "Serif Square"),
+                        ("Geist".to_string(), "Sans"),
+                    ],
+                    &s.display_font,
+                    |v, _, cx| set(cx, |s| s.display_font = v),
+                    cx,
+                ),
                 cx,
             ))
+            .child(div().h(px(10.)))
+            .child(note("Geist and Geist Mono are the family's faces.", cx))
             .into_any_element()
     }
 
@@ -1359,88 +1317,35 @@ impl Dock {
     }
 
     fn about_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = ui::palette(cx);
-        let dir = config_dir();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .pt(px(22.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .child(icon(Icon::Star, 28., p.accent))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .font_family(ui::display_font(cx))
-                                    .text_size(px(30.))
-                                    .text_color(p.fg)
-                                    .child("Reach"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_family(ui::mono_font(cx))
-                                    .text_color(p.fg_dim)
-                                    .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
-                            ),
-                    ),
-            )
-            .child(div().text_size(px(12.5)).text_color(p.fg_muted).child(
-                "Remote desktops and RemoteApps on the edge of the screen, from Loser Labs. GPU-rendered, written in Rust. No telemetry.",
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(ui::eyebrow("Config", cx))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_family(ui::mono_font(cx))
-                            .text_color(p.fg)
-                            .child(dir.display().to_string()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .child(
-                        ui::button("open-config", "Open config folder", ButtonKind::Normal, cx)
-                            .on_click(|_, _, cx| {
-                                let dir = config_dir();
-                                let _ = std::fs::create_dir_all(&dir);
-                                cx.open_with_system(&dir);
-                            }),
-                    )
-                    .child(
-                        ui::button("quit-reach", "Quit Reach", ButtonKind::Normal, cx)
-                            .on_click(|_, _, cx| crate::quit(cx)),
-                    )
-                    .child(
-                        ui::button("open-settings", "Open settings.toml", ButtonKind::Ghost, cx)
-                            .on_click(|_, _, cx| {
-                                if Settings::ensure_file().is_ok() {
-                                    cx.open_with_system(&settings_file());
-                                }
-                            }),
-                    ),
-            )
-            .child(
-                div().text_size(px(11.)).text_color(p.fg_faint).child(
-                    "Fonts: Geist, Geist Mono, Geist Serif by Vercel (SIL Open Font License).",
-                ),
-            )
-            .into_any_element()
+        let buttons = vec![
+            ui::button("open-config", "Open config folder", ButtonKind::Normal, cx)
+                .on_click(|_, _, cx| {
+                    let dir = config_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    cx.open_with_system(&dir);
+                })
+                .into_any_element(),
+            ui::button("quit-reach", "Quit Reach", ButtonKind::Normal, cx)
+                .on_click(|_, _, cx| crate::quit(cx))
+                .into_any_element(),
+            ui::button("open-settings", "Open settings.toml", ButtonKind::Ghost, cx)
+                .on_click(|_, _, cx| {
+                    if Settings::ensure_file().is_ok() {
+                        cx.open_with_system(&settings_file());
+                    }
+                })
+                .into_any_element(),
+        ];
+        form::about(
+            Icon::Star,
+            "Reach",
+            format!("v{}", env!("CARGO_PKG_VERSION")),
+            "Remote desktops and RemoteApps on the edge of the screen",
+            config_dir().display().to_string(),
+            buttons,
+            cx,
+        )
+        .into_any_element()
     }
 
     /// The settings card, in the dock's card.
@@ -1472,7 +1377,6 @@ impl Dock {
         div()
             .track_focus(&self.settings_focus)
             .key_context("Overlay Settings")
-            .on_key_down(cx.listener(Self::settings_key_down))
             .on_action(
                 cx.listener(|this, _: &actions::Dismiss, w, cx| this.settings_dismiss(w, cx)),
             )
@@ -1555,57 +1459,18 @@ fn keep_look(cx: &mut App, accent: Option<Rgb>) {
     })
 }
 
-/// A theme as a card: two dock rows in its colours.
+/// A theme as the family's card: Reach's mark and name in its colours.
 fn theme_card(t: &univrs_core::theme::Theme, active: bool, cx: &App) -> AnyElement {
-    let c = |r: Rgb| hsla(r);
-    let n = &t.terminal.normal;
-    let line = |label: &'static str, tone: Rgb, name: &'static str, addr: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(div().w(px(20.)).text_color(c(tone)).child(label))
-            .child(div().text_color(c(t.terminal.foreground)).child(name))
-            .child(div().text_color(c(t.ui.fg_faint)).child(addr))
-    };
-    let sample = div()
-        .h(px(52.))
-        .px(px(8.))
-        .py(px(7.))
-        .flex()
-        .flex_col()
-        .gap(px(3.))
-        .bg(c(t.terminal.background))
-        .font_family(ui::mono_font(cx))
-        .text_size(px(10.))
-        .child(line("rdp", t.ui.accent, "app-01", "10.20.4.11"))
-        .child(line("app", n[2], "Inventory", ".rdp"))
-        .child(
-            div().flex().gap(px(2.)).children(
-                n.iter()
-                    .map(|col| div().w(px(12.)).h(px(4.)).rounded(px(1.)).bg(c(*col))),
-            ),
-        );
     let name = t.name.clone();
-    form::theme_card(
-        name.clone(),
-        active,
-        sample,
-        form::CardColors {
-            accent: c(t.ui.accent),
-            panel: c(t.ui.panel),
-            fg: c(t.ui.fg),
-        },
-        cx,
-    )
-    .on_click(move |_, _, cx| {
-        let n = name.clone();
-        set(cx, |s| {
-            s.theme = n;
-            s.follow_windows = false;
+    form::brand_card(t, active, Icon::Star, "Reach", cx)
+        .on_click(move |_, _, cx| {
+            let n = name.clone();
+            set(cx, |s| {
+                s.theme = n;
+                s.follow_windows = false;
+            })
         })
-    })
-    .into_any_element()
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1617,13 +1482,5 @@ mod tests {
         assert_eq!(step_size("fit", 1), "1280x720");
         assert_eq!(step_size("fit", -1), "2560x1440");
         assert_eq!(step_size("odd", 1), "1280x720");
-    }
-
-    #[test]
-    fn scenes_step_round_and_start_with_reach() {
-        assert_eq!(scenes()[0], "comet");
-        assert_eq!(step_scene("comet", -1), *scenes().last().unwrap());
-        assert_eq!(step_scene("comet", 1), "theme");
-        assert_eq!(step_scene("nonsense", 1), "theme");
     }
 }

@@ -161,6 +161,9 @@ pub struct Settings {
     /// scene's name, or "off".
     pub backdrop: String,
     pub backdrop_strength: f32,
+    /// Sparse animated details above the cached scene, only while active.
+    #[serde(default)]
+    pub backdrop_motion: bool,
     /// Space round the card. Unset: the default, 6.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pane_gap: Option<f32>,
@@ -215,8 +218,9 @@ impl Default for Settings {
             theme: "Reach".into(),
             // Reach's own themes carry Starlight; another theme keeps its own.
             accent: "theme".into(),
-            backdrop: "comet".into(),
+            backdrop: "theme".into(),
             backdrop_strength: 0.25,
+            backdrop_motion: false,
             pane_gap: None,
             edge: Edge::Right,
             monitor: 0,
@@ -310,17 +314,29 @@ impl Settings {
     /// Settings and, when the file couldn't be read, why.
     pub fn load() -> (Self, Option<String>) {
         let path = settings_file();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return (Self::default(), None);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::default(), None),
+            Err(e) => return (Self::default(), Some(set_aside(&path, &e))),
         };
         match Self::parse(&text) {
             Ok(s) => (s, None),
-            Err(e) => (
-                Self::default(),
-                Some(format!("settings.toml couldn't be read: {e}")),
-            ),
+            Err(e) => (Self::default(), Some(set_aside(&path, &e))),
         }
     }
+}
+
+/// A file that couldn't be read is copied beside itself, so the next save
+/// can't lose what was in it. What to tell the user.
+pub fn set_aside(path: &std::path::Path, e: &dyn std::fmt::Display) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let kept = std::fs::copy(path, path.with_extension("toml.bad")).is_ok();
+    let kept = if kept {
+        format!(" A copy is kept as {name}.bad.")
+    } else {
+        String::new()
+    };
+    format!("{name} couldn't be read: {e}.{kept}")
 }
 
 /// A hotkey string ("ctrl-alt-r") as Win32 modifier flags and a virtual key.
