@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.1 (2026-12-31)
+
+- Reach opens again after an update that had to close it.
+
 ## 0.5.0 (2026-12-31)
 
 ### New

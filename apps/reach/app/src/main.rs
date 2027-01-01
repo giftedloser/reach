@@ -141,6 +141,26 @@ fn first_instance() -> bool {
     !h.is_null() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS
 }
 
+/// Lets an installer that closes Reach to update it open it again. Only
+/// then: not after a crash, a hang or a restart of Windows, where Start with
+/// Windows decides.
+#[cfg(windows)]
+fn reopen_after_update() {
+    use windows_sys::Win32::System::Recovery::{
+        RegisterApplicationRestart, RESTART_NO_CRASH, RESTART_NO_HANG, RESTART_NO_REBOOT,
+    };
+    // SAFETY: no command line is passed, which is allowed.
+    let result = unsafe {
+        RegisterApplicationRestart(
+            std::ptr::null(),
+            RESTART_NO_CRASH | RESTART_NO_HANG | RESTART_NO_REBOOT,
+        )
+    };
+    if result < 0 {
+        eprintln!("reach: won't reopen after an update ({result:#x})");
+    }
+}
+
 #[cfg(windows)]
 fn main() {
     use dock::Dock;
@@ -158,6 +178,7 @@ fn main() {
         shell::summon_running();
         return;
     }
+    reopen_after_update();
     if std::env::var_os("REACH_CONFIG_DIR").is_none() {
         launch::sweep_files();
     }
